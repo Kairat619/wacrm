@@ -326,7 +326,7 @@ Deviations from §6–§9:
 
 Built (nothing runs until the flag is on; no model has been called yet):
 
-- **Migration 072** (`072_ai_agent_run_reviews.sql`, **not applied yet**): review columns on `ai_agent_runs` (`review_rating` ±1, `review_note`, `reviewed_by`, `reviewed_at`, `used_draft`), eval tags (`eval_set`, `eval_case_id`, `eval_scores`), and run reading widened from admins to all account members so agents see drafts.
+- **Migration 072** (`072_ai_agent_run_reviews.sql`, **applied to production on 2 Dec 2026**): review columns on `ai_agent_runs` (`review_rating` ±1, `review_note`, `reviewed_by`, `reviewed_at`, `used_draft`), eval tags (`eval_set`, `eval_case_id`, `eval_scores`), and run reading widened from admins to all account members so agents see drafts.
 - **Inbox draft card** (`components/inbox/agent-draft-card.tsx`, kk/ru/en strings): under the AI banner it shows the agent's latest draft for the chat, a warning when the draft has a ₸ amount the price check didn't return or the run stopped early, the prices the agent checked, and **Use draft** (fills the composer; the rep edits and sends), 👍/👎 and an optional note. It refreshes when a customer message arrives and polls briefly while the worker drafts. It renders nothing while the agent is off.
 - **Routes:** `GET /api/ai/agent/conversations/:id/draft` (agent+, RLS-scoped, excludes eval runs) and `POST /api/ai/agent/runs/:id/review` (agent+, same-account check, writes only the review columns).
 - **Evaluation CLI** (`npm run agent-eval -- …`, code in `src/lib/ai/agent/eval/`):
@@ -337,7 +337,7 @@ Built (nothing runs until the flag is on; no model has been called yet):
 
 Automatic scores cover what code can check reliably (completion, grounded prices, language, latency, cost). Whether a draft is a *good* sales reply is judged by reps (inbox 👍/👎) and by reading the side-by-side report; an LLM judge can be added if manual review doesn't scale.
 
-**To run the pilot:** apply 072 → merge #19 → add a Claude key in AI settings → `agent_mode = 'draft'` + a daily budget → `AI_AGENT_ENABLED=true` on web and worker. Then run the eval (dry run first) and let reps rate drafts for a week or two.
+**To run the pilot:** merge #19 → add a Claude key in AI settings → `agent_mode = 'draft'` + a daily budget → `AI_AGENT_ENABLED=true` on web and worker. Then run the eval (dry run first) and let reps rate drafts for a week or two.
 
 ## 13. Roadmap
 

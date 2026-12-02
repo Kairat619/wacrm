@@ -94,14 +94,18 @@ describe('enqueueAgentDraftIfEnabled', () => {
     });
   });
 
-  it('skips threads a human owns, and never throws', async () => {
+  it('still drafts for threads a human owns or the AI paused, and never throws', async () => {
     process.env.AI_AGENT_ENABLED = 'true';
-    const owned = fakeDb((q) =>
-      q.table === 'ai_agent_settings'
-        ? { data: settingsRow }
-        : { data: { assigned_agent_id: 'rep', ai_autoreply_disabled: false } }
-    );
-    expect(await enqueueAgentDraftIfEnabled(owned.db, args)).toBe('none');
+    for (const conv of [
+      { assigned_agent_id: 'rep', ai_autoreply_disabled: false },
+      { assigned_agent_id: null, ai_autoreply_disabled: true },
+    ]) {
+      const owned = fakeDb((q) =>
+        q.table === 'ai_agent_settings' ? { data: settingsRow } : { data: conv }
+      );
+      expect(await enqueueAgentDraftIfEnabled(owned.db, args)).toBe('draft');
+      expect(owned.queries.some((q) => q.table === 'ai_agent_jobs')).toBe(true);
+    }
     const broken = fakeDb((q) =>
       q.table === 'ai_agent_settings'
         ? { data: settingsRow }
@@ -253,18 +257,19 @@ describe('processAgentJob', () => {
     });
   }
 
-  it('skips when a rep took over while the job was queued', async () => {
+  it('drafts for the rep, with CRM writes blocked, when a rep owns the chat', async () => {
+    h.runAgent.mockResolvedValue({ outcome: 'drafted', detail: null });
     const { db, queries } = jobDb((q) =>
       q.table === 'conversations'
         ? { data: { assigned_agent_id: 'rep', ai_autoreply_disabled: false } }
         : undefined
     );
     const out = await processAgentJob(db, job);
-    expect(out).toEqual({
-      kind: 'skipped',
-      reason: 'a human owns the conversation',
+    expect(out.kind).toBe('ran');
+    expect(h.runAgent.mock.calls[0][0]).toMatchObject({
+      mode: 'draft',
+      writesBlocked: true,
     });
-    expect(h.runAgent).not.toHaveBeenCalled();
     expect(queries.find((q) => q.op === 'update')?.payload).toMatchObject({
       status: 'done',
     });

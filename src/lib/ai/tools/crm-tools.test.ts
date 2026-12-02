@@ -376,6 +376,42 @@ describe('handoff_to_human', () => {
     expect(writes(queries)).toHaveLength(0);
   });
 
+  it('moves a chat off the AI seat to a human, never back to the seat', async () => {
+    const SEAT = 'aigul-user';
+    const { c, queries } = ctx(
+      (q) => {
+        if (q.table === 'conversations' && q.op === 'select') {
+          return { data: { assigned_agent_id: SEAT } };
+        }
+        if (q.table === 'profiles') {
+          return {
+            data: [
+              { user_id: SEAT, account_role: 'agent' },
+              { user_id: 'rep-2', account_role: 'agent' },
+            ],
+          };
+        }
+        if (q.table === 'ai_agent_runs') return { count: 0 };
+        return {};
+      },
+      {
+        aiSeatUserId: SEAT,
+        settings: {
+          leadsPipelineId: null,
+          leadsStageId: null,
+          allowedStageIds: [],
+          assignmentPolicy: 'round_robin',
+        },
+      }
+    );
+    const r = await handoffToHuman.execute(input, c);
+    expect(r.ok && r.data).toMatchObject({ assigned_to: 'rep-2' });
+    expect(writes(queries)[0].payload).toMatchObject({
+      ai_autoreply_disabled: true,
+      assigned_agent_id: 'rep-2',
+    });
+  });
+
   it('never replaces a human who already owns the thread', async () => {
     const { c, queries } = ctx((q) =>
       q.table === 'conversations' && q.op === 'select'

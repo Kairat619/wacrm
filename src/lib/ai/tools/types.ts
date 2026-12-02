@@ -52,6 +52,11 @@ export interface ToolContext {
   /** ai_configs.handoff_agent_id, used by the `handoff_agent` policy. */
   handoffAgentId: string | null;
   /**
+   * The AI's own team seat (Aigul). A chat assigned to it counts as
+   * unowned for handoff, and the seat is never picked as the human.
+   */
+  aiSeatUserId?: string | null;
+  /**
    * False in draft/eval runs: write tools validate and look things up,
    * then report what they would have done without changing anything.
    */

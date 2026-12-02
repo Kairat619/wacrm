@@ -6,7 +6,8 @@ import { cancelPendingFollowups } from '@/lib/ai/tools/crm-tools';
 import { AGENT_TOOLS } from '@/lib/ai/tools/registry';
 import { runAgent, type RunAgentDeps, type RunAgentResult } from './run-agent';
 import { goesLive, sendDecision } from './rollout';
-import { loadAgentSettings } from './settings';
+import { releaseSeatChat, seatFromSettings, seatOpen } from './seat';
+import { loadAgentSettings, type AgentSettings } from './settings';
 
 /**
  * Queue for agent runs (table ai_agent_jobs, migration 068). One job per
@@ -101,9 +102,20 @@ export async function enqueueAgentDraftIfEnabled(
       inboundMessageId: args.inboundMessageId,
     });
     // A chat a rep owns (or where the AI is paused) still gets a draft, as
-    // a suggestion for that rep, but never a live reply.
-    if (c.assigned_agent_id || c.ai_autoreply_disabled) return 'draft';
-    return goesLive(settings, args.conversationId, now, aiAgentSendEnabled())
+    // a suggestion for that rep, but never a live reply. A chat assigned to
+    // the AI's own seat (Aigul) is the AI's: live while the seat is open.
+    const ownership = chatOwnership(
+      settings,
+      c.assigned_agent_id,
+      c.ai_autoreply_disabled
+    );
+    if (ownership === 'human') return 'draft';
+    const sendEnabled = aiAgentSendEnabled();
+    if (ownership === 'seat') {
+      const seat = seatFromSettings(settings);
+      return seat && seatOpen(seat, now, sendEnabled) ? 'live' : 'draft';
+    }
+    return goesLive(settings, args.conversationId, now, sendEnabled)
       ? 'live'
       : 'draft';
   } catch (err) {
@@ -270,7 +282,12 @@ async function inspectJob(
   db: SupabaseClient,
   job: AgentJobRow
 ): Promise<
-  { skip: string } | { latest: LatestCustomer | null; humanOwned: boolean }
+  | { skip: string }
+  | {
+      latest: LatestCustomer | null;
+      assignedTo: string | null;
+      paused: boolean;
+    }
 > {
   const { data: conv } = await db
     .from('conversations')
@@ -289,12 +306,31 @@ async function inspectJob(
   if (latest?.message_id && latest.message_id !== job.inbound_message_id) {
     return { skip: 'a newer message arrived' };
   }
-  // A rep owns the chat, or the AI is paused on it: the run still drafts a
-  // suggestion for the rep, but never sends and never writes to the CRM.
   return {
     latest,
-    humanOwned: Boolean(c.assigned_agent_id || c.ai_autoreply_disabled),
+    assignedTo: c.assigned_agent_id,
+    paused: Boolean(c.ai_autoreply_disabled),
   };
+}
+
+export type ChatOwnership = 'human' | 'seat' | 'none';
+
+/**
+ * Who a chat belongs to, for the agent. `human`: a rep owns it or the AI
+ * is paused on it (drafts only, no CRM writes, never live). `seat`: it is
+ * assigned to the AI's own seat (the AI answers, or releases it to a
+ * human). `none`: unassigned (the Phase 6 rollout rules decide).
+ */
+export function chatOwnership(
+  settings: Pick<AgentSettings, 'aiSeatUserId'>,
+  assignedTo: string | null,
+  paused: boolean | null
+): ChatOwnership {
+  if (paused) return 'human';
+  if (!assignedTo) return 'none';
+  return settings.aiSeatUserId && assignedTo === settings.aiSeatUserId
+    ? 'seat'
+    : 'human';
 }
 
 /**
@@ -366,6 +402,8 @@ async function deliverLiveReply(
     maxReplies: number;
     now: Date;
     sendText: SendText;
+    /** Set for a chat assigned to the AI's seat (Aigul). */
+    seatUserId: string | null;
   }
 ): Promise<LiveSendOutcome> {
   const blocked = async (reason: string): Promise<LiveSendOutcome> => {
@@ -389,10 +427,18 @@ async function deliverLiveReply(
   if (!decision.send) return blocked(decision.reason);
 
   if (decision.kind === 'reply') {
-    const { data: claimed, error } = await db.rpc('claim_ai_reply_slot', {
-      conversation_id: job.conversation_id,
-      max_replies: ctx.maxReplies,
-    });
+    // Unassigned chat: the slot requires no assignee. Seat chat: the slot
+    // requires it to still be assigned to the seat (migration 074).
+    const { data: claimed, error } = ctx.seatUserId
+      ? await db.rpc('claim_ai_seat_reply_slot', {
+          conversation_id: job.conversation_id,
+          max_replies: ctx.maxReplies,
+          seat_user_id: ctx.seatUserId,
+        })
+      : await db.rpc('claim_ai_reply_slot', {
+          conversation_id: job.conversation_id,
+          max_replies: ctx.maxReplies,
+        });
     if (error) return blocked(`reply slot check failed: ${error.message}`);
     if (claimed !== true)
       return blocked('reply cap reached, or a human took over');
@@ -430,7 +476,8 @@ async function deliverLiveReply(
   try {
     const sent = await ctx.sendText({
       accountId: job.account_id,
-      userId: job.config_owner_user_id,
+      // Sent as Aigul when the AI has its own seat.
+      userId: ctx.seatUserId ?? job.config_owner_user_id,
       conversationId: job.conversation_id,
       contactId: job.contact_id,
       text: result.draftText!.trim(),
@@ -489,13 +536,22 @@ export async function processAgentJob(
 
   // Rep-owned chats: draft only, no CRM writes (the rep's lead and the
   // assignment are theirs). Retries never repeat an earlier write.
+  const ownership = chatOwnership(
+    settings,
+    inspected.assignedTo,
+    inspected.paused
+  );
+  const seat = ownership === 'seat' ? seatFromSettings(settings) : null;
+  const sendEnabled = aiAgentSendEnabled();
   const writesBlocked =
-    inspected.humanOwned ||
+    ownership === 'human' ||
     (job.attempts > 0 && (await earlierAttemptWrote(db, job.id)));
   const live =
-    !inspected.humanOwned &&
+    ownership !== 'human' &&
     inspected.latest !== null &&
-    goesLive(settings, job.conversation_id, now(), aiAgentSendEnabled());
+    (seat
+      ? seatOpen(seat, now(), sendEnabled)
+      : goesLive(settings, job.conversation_id, now(), sendEnabled));
 
   const result = await runAgent(
     {
@@ -513,16 +569,18 @@ export async function processAgentJob(
     deps
   );
 
+  let delivery: LiveSendOutcome | null = null;
   if (
     live &&
     inspected.latest &&
     (result.outcome === 'replied' || result.outcome === 'handoff')
   ) {
-    const delivery = await deliverLiveReply(db, job, result, {
+    delivery = await deliverLiveReply(db, job, result, {
       customer: inspected.latest,
       maxReplies: aiConfig.autoReplyMaxPerConversation,
       now: now(),
       sendText: deps.sendText ?? engineSendText,
+      seatUserId: seat?.userId ?? null,
     });
     result.detail = [
       result.detail,
@@ -530,6 +588,36 @@ export async function processAgentJob(
     ]
       .filter(Boolean)
       .join('; ');
+  }
+
+  // Aigul's chats must never wait on a reply that isn't coming: unless the
+  // AI just answered, hand the chat to a human now (no-op if a handoff or
+  // a rep already moved it).
+  if (seat && !delivery?.sent) {
+    const reason = !live
+      ? 'live replies are off right now'
+      : delivery
+        ? (delivery.reason ?? 'not sent')
+        : `AI run ended: ${result.outcome}`;
+    try {
+      await releaseSeatChat(db, {
+        accountId: job.account_id,
+        conversationId: job.conversation_id,
+        contactId: job.contact_id,
+        noteUserId: seat.userId,
+        seatUserId: seat.userId,
+        policy: settings.assignmentPolicy,
+        handoffAgentId: aiConfig.handoffAgentId,
+        reason,
+        draftText: result.draftText,
+      });
+      result.detail = [result.detail, `released to a human: ${reason}`]
+        .filter(Boolean)
+        .join('; ');
+    } catch (err) {
+      // The worker's seat sweep will release it within minutes.
+      console.error('[ai seat] release failed:', err);
+    }
   }
 
   if (result.outcome === 'error') {

@@ -345,3 +345,134 @@ describe('one reply per message', () => {
     ).toBe(false);
   });
 });
+
+describe("Aigul's seat", () => {
+  const SEAT = 'aigul-user';
+  const seatRow = { ...liveRow, ai_seat_user_id: SEAT };
+  const seatWorld = (over: (q: FakeQuery) => unknown = () => undefined) =>
+    world((q) => {
+      const r = over(q);
+      if (r) return r;
+      if (q.table === 'ai_agent_settings') return { data: seatRow };
+      if (q.table === 'conversations' && q.op === 'select') {
+        return {
+          data: { assigned_agent_id: SEAT, ai_autoreply_disabled: false },
+        };
+      }
+      if (q.table === 'conversations' && q.op === 'update')
+        return { data: [{ id: 'conv' }] };
+      if (q.table === 'rpc:claim_ai_seat_reply_slot') return { data: true };
+      if (q.table === 'profiles') {
+        return {
+          data: [
+            { user_id: SEAT, account_role: 'agent' },
+            { user_id: 'rep-1', account_role: 'agent' },
+          ],
+        };
+      }
+      return undefined;
+    });
+  const released = (qs: FakeQuery[]) =>
+    qs.find(
+      (q) =>
+        q.table === 'conversations' &&
+        q.op === 'update' &&
+        q.filters.assigned_agent_id === SEAT
+    );
+
+  it('answers its own chats live, through the seat reply slot, as Aigul', async () => {
+    h.runAgent.mockResolvedValue({ ...replied });
+    h.sendText.mockResolvedValue({ whatsapp_message_id: 'w-seat' });
+    const { db, queries } = seatWorld();
+    await processAgentJob(db, job, { now: () => NOW, sendText: h.sendText });
+
+    expect(h.runAgent.mock.calls[0][0]).toMatchObject({
+      mode: 'live',
+      writesBlocked: false,
+    });
+    expect(
+      queries.find((q) => q.table === 'rpc:claim_ai_seat_reply_slot')?.payload
+    ).toEqual({
+      conversation_id: 'conv',
+      max_replies: 3,
+      seat_user_id: SEAT,
+    });
+    expect(queries.some((q) => q.table === 'rpc:claim_ai_reply_slot')).toBe(
+      false
+    );
+    expect(h.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: SEAT, aiGenerated: true })
+    );
+    expect(released(queries)).toBeUndefined();
+  });
+
+  it('hands the chat to a human at once when sending is off', async () => {
+    h.runAgent.mockResolvedValue({ ...replied, outcome: 'drafted' });
+    const { db, queries } = seatWorld();
+    delete process.env.AI_AGENT_SEND_ENABLED;
+    const out = await processAgentJob(db, job, {
+      now: () => NOW,
+      sendText: h.sendText,
+    });
+
+    expect(h.runAgent.mock.calls[0][0]).toMatchObject({ mode: 'draft' });
+    expect(h.sendText).not.toHaveBeenCalled();
+    // The account's policy is 'queue': the chat goes to the shared inbox.
+    expect(released(queries)?.payload).toMatchObject({
+      assigned_agent_id: null,
+    });
+    const note = queries.find((q) => q.table === 'contact_notes')?.payload as {
+      note_text: string;
+    };
+    expect(note.note_text).toContain('live replies are off right now');
+    expect(note.note_text).toContain('AI draft (not sent): Иә, бар!');
+    expect(out.kind === 'ran' && out.result.detail).toContain(
+      'released to a human'
+    );
+  });
+
+  it('hands the chat to a human when the reply is held back', async () => {
+    h.runAgent.mockResolvedValue({ ...replied });
+    const { db, queries } = seatWorld((q) =>
+      q.table === 'messages'
+        ? {
+            data: [
+              {
+                message_id: 'wamid.1',
+                content_text: 'Скидка будет?',
+                created_at: '2026-12-02T10:00:00Z',
+              },
+            ],
+          }
+        : undefined
+    );
+    await processAgentJob(db, job, { now: () => NOW, sendText: h.sendText });
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(released(queries)).toBeDefined();
+    expect(
+      (
+        queries.find((q) => q.table === 'contact_notes')?.payload as {
+          note_text: string;
+        }
+      ).note_text
+    ).toContain('kept for a human: discount');
+  });
+
+  it('reports live for its own chats only while the seat is open', async () => {
+    const args = {
+      accountId: 'acc',
+      conversationId: 'conv',
+      contactId: 'contact',
+      configOwnerUserId: 'owner',
+      inboundMessageId: 'wamid.1',
+    };
+    expect(await enqueueAgentDraftIfEnabled(seatWorld().db, args, NOW)).toBe(
+      'live'
+    );
+    const closed = seatWorld();
+    delete process.env.AI_AGENT_SEND_ENABLED;
+    expect(await enqueueAgentDraftIfEnabled(closed.db, args, NOW)).toBe(
+      'draft'
+    );
+  });
+});

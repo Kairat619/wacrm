@@ -43,6 +43,7 @@ const settings = (over: Partial<AgentSettings> = {}): AgentSettings => ({
     businessHoursStart: 9,
     businessHoursEnd: 19,
   },
+  aiSeatUserId: null,
   ...over,
 });
 

@@ -29,6 +29,8 @@ const tablesWithoutDomainData = new Set([
   "ai_agent_jobs",
   "ai_agent_runs",
   "ai_followups",
+  // Voice-note transcripts (071) hang off a message, so off a conversation.
+  "ai_media_transcripts",
 ]);
 
 function accountScopedTables(): Set<string> {

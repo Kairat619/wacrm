@@ -8,6 +8,7 @@ import {
   type AgentSessionArgs,
   type AgentStop,
   type AgentToolCall,
+  type AgentHistoryMessage,
   type AgentToolResult,
   type AgentTurn,
 } from '../provider';
@@ -43,6 +44,32 @@ function toProviderError(err: unknown): AgentProviderError {
   );
 }
 
+function toInputItem(m: AgentHistoryMessage): InputItem {
+  if (typeof m.content === 'string' || m.role === 'assistant') {
+    const text =
+      typeof m.content === 'string'
+        ? m.content
+        : m.content
+            .filter((p) => p.type === 'text')
+            .map((p) => (p as { text: string }).text)
+            .join('\n');
+    return { role: m.role, content: text, type: 'message' };
+  }
+  return {
+    role: 'user',
+    type: 'message',
+    content: m.content.map((part) =>
+      part.type === 'text'
+        ? { type: 'input_text' as const, text: part.text }
+        : {
+            type: 'input_image' as const,
+            image_url: `data:${part.mediaType};base64,${part.data}`,
+            detail: 'auto' as const,
+          }
+    ),
+  };
+}
+
 class OpenAiSession implements AgentSession {
   private readonly input: InputItem[];
   /** Reasoning items can only be replayed with their encrypted content. */
@@ -54,11 +81,7 @@ class OpenAiSession implements AgentSession {
   ) {
     this.keepReasoning = args.effort !== null;
     this.input = [
-      ...args.history.map((m): InputItem => ({
-        role: m.role,
-        content: m.content,
-        type: 'message',
-      })),
+      ...args.history.map(toInputItem),
       {
         role: 'developer',
         content: `<crm_context>\n${args.contextNote}\n</crm_context>`,

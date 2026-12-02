@@ -9,9 +9,31 @@ import type { ToolDefinition } from '@/lib/ai/tools/types';
  * loop never edits or re-encodes earlier turns: it only appends.
  */
 
+export type AgentContentPart =
+  | { type: 'text'; text: string }
+  | {
+      type: 'image';
+      /** image/jpeg | image/png | image/webp | image/gif */
+      mediaType: string;
+      /** Base64 without a data: prefix. */
+      data: string;
+    };
+
 export interface AgentHistoryMessage {
   role: 'user' | 'assistant';
-  content: string;
+  /** Plain text, or text + image parts (customer photos, Phase 4). */
+  content: string | AgentContentPart[];
+}
+
+/** The text of a history message, images left out. */
+export function historyText(message: AgentHistoryMessage): string {
+  if (typeof message.content === 'string') return message.content;
+  return message.content
+    .filter(
+      (p): p is Extract<AgentContentPart, { type: 'text' }> => p.type === 'text'
+    )
+    .map((p) => p.text)
+    .join('\n');
 }
 
 export interface AgentToolCall {

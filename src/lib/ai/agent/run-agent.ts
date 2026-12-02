@@ -1,7 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { buildConversationContext } from '@/lib/ai/context';
 import { retrieveKnowledge } from '@/lib/ai/knowledge';
-import { latestUserMessage } from '@/lib/ai/query';
+import { buildAgentHistory } from './history';
+import { createMediaLoader, type MediaLoader } from './media';
+import { historyText } from './provider';
+import {
+  createOpenAiTranscriber,
+  openAiKeyFor,
+  type Transcriber,
+} from './transcribe';
 import type { AiConfig } from '@/lib/ai/types';
 import { executeToolCall, toolDefinitions } from '@/lib/ai/tools/registry';
 import { newRunState, type ToolContext } from '@/lib/ai/tools/types';
@@ -76,6 +82,10 @@ export interface RunAgentDeps {
   providerFactory?: ProviderFactory;
   now?: () => Date;
   fetchImpl?: typeof fetch;
+  /** Attachment bytes (default: R2 mirror, then Meta). */
+  loadMedia?: MediaLoader;
+  /** Voice-note transcriber; null disables, undefined uses OpenAI if keyed. */
+  transcribe?: Transcriber | null;
 }
 
 export interface UsageRecord {
@@ -246,19 +256,30 @@ export async function runAgent(
       }
     }
 
-    const history = await buildConversationContext(
-      input.db,
-      input.conversationId
-    );
+    const openAiKey = openAiKeyFor(input.settings, input.aiConfig);
+    const history = await buildAgentHistory(input.db, input.conversationId, {
+      accountId: input.accountId,
+      loadMedia: deps.loadMedia ?? createMediaLoader(input.db, input.accountId),
+      transcribe:
+        deps.transcribe !== undefined
+          ? deps.transcribe
+          : openAiKey
+            ? createOpenAiTranscriber({
+                apiKey: openAiKey,
+                timeoutMs: limits.requestTimeoutMs,
+              })
+            : null,
+    });
     if (history.length === 0)
-      return await finish('skipped', 'no text messages', null);
+      return await finish('skipped', 'no messages', null);
 
+    const lastCustomer = [...history].reverse().find((m) => m.role === 'user');
     const [knowledge, name] = await Promise.all([
       retrieveKnowledge(
         input.db,
         input.accountId,
         { embeddingsApiKey: input.aiConfig.embeddingsApiKey },
-        latestUserMessage(history)
+        lastCustomer ? historyText(lastCustomer) : ''
       ).catch(() => [] as string[]),
       contactName(input.db, input.accountId, input.contactId),
     ]);

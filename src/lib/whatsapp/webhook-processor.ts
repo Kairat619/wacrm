@@ -16,6 +16,7 @@ import { claimFirstInboundMessage } from '@/lib/conversations/first-inbound'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { enqueueAgentDraftIfEnabled } from '@/lib/ai/agent/jobs'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -847,6 +848,21 @@ async function processMessage(
       configOwnerUserId,
       // Lets the bot show "typing…" (and mark the message read) while
       // the reply is generated.
+      inboundMessageId: message.id,
+    })
+  } else if (
+    !contentConsumed &&
+    !interactiveReplyId &&
+    (contentType === 'image' || contentType === 'audio')
+  ) {
+    // A photo or voice note with no text: the one-shot auto-reply can't
+    // read it, but the AI sales agent can (Phase 4). Draft-only, and a
+    // no-op unless AI_AGENT_ENABLED is on for this account. Never throws.
+    await enqueueAgentDraftIfEnabled(supabaseAdmin(), {
+      accountId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+      configOwnerUserId,
       inboundMessageId: message.id,
     })
   }

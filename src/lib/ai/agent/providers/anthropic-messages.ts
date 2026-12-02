@@ -8,6 +8,7 @@ import {
   type AgentSessionArgs,
   type AgentStop,
   type AgentToolCall,
+  type AgentHistoryMessage,
   type AgentToolResult,
   type AgentTurn,
 } from '../provider';
@@ -39,13 +40,40 @@ export interface AnthropicLike {
   };
 }
 
+type ContentBlock = Anthropic.Beta.BetaContentBlockParam;
+
+function toBlocks(
+  content: AgentHistoryMessage['content']
+): string | ContentBlock[] {
+  if (typeof content === 'string') return content;
+  return content.map((part): ContentBlock =>
+    part.type === 'text'
+      ? { type: 'text', text: part.text }
+      : {
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: part.mediaType as
+              'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif',
+            data: part.data,
+          },
+        }
+  );
+}
+
+function asBlockArray(content: MessageParam['content']): ContentBlock[] {
+  return typeof content === 'string'
+    ? [{ type: 'text', text: content }]
+    : (content as ContentBlock[]);
+}
+
 function toMessages(args: AgentSessionArgs): MessageParam[] {
   const history = [...args.history];
   // The first message must come from the user.
   while (history.length && history[0].role !== 'user') history.shift();
   const messages: MessageParam[] = history.map((m) => ({
     role: m.role,
-    content: m.content,
+    content: toBlocks(m.content),
   }));
   const note = {
     type: 'text' as const,
@@ -53,7 +81,7 @@ function toMessages(args: AgentSessionArgs): MessageParam[] {
   };
   const last = messages[messages.length - 1];
   if (last && last.role === 'user') {
-    last.content = [{ type: 'text', text: last.content as string }, note];
+    last.content = [...asBlockArray(last.content), note];
   } else {
     messages.push({ role: 'user', content: [note] });
   }

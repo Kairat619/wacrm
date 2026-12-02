@@ -95,6 +95,35 @@ function fakeAnthropic(responses: Partial<Anthropic.Beta.BetaMessage>[]) {
 }
 
 describe('Claude adapter', () => {
+  it('sends customer photos as base64 image blocks, then the CRM note', async () => {
+    const { client, calls } = fakeAnthropic([
+      { stop_reason: 'end_turn', content: [] },
+    ]);
+    await createAnthropicProvider({ apiKey: 'k', timeoutMs: 1, client })
+      .startSession(
+        baseArgs({
+          history: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image', mediaType: 'image/jpeg', data: 'QUJD' },
+                { type: 'text', text: '[Customer photo] осы' },
+              ],
+            },
+          ],
+        })
+      )
+      .send();
+    const content = calls[0].messages[0].content as { type: string }[];
+    expect(content[0]).toEqual({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' },
+    });
+    expect(content[1]).toEqual({ type: 'text', text: '[Customer photo] осы' });
+    expect(content[2].type).toBe('text');
+    expect(JSON.stringify(content[2])).toContain('<crm_context>');
+  });
+
   it('sends strict tools with auto choice, effort, caching and server fallback', async () => {
     const { client, calls } = fakeAnthropic([
       {
@@ -251,6 +280,35 @@ function fakeOpenAi(responses: Partial<OpenAI.Responses.Response>[]) {
 }
 
 describe('OpenAI adapter', () => {
+  it('sends customer photos as input_image data URLs', async () => {
+    const { client, calls } = fakeOpenAi([{ output: [], output_text: 'ok' }]);
+    await createOpenAiProvider({ apiKey: 'k', timeoutMs: 1, client })
+      .startSession(
+        baseArgs({
+          model: 'gpt-test',
+          history: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image', mediaType: 'image/png', data: 'QUJD' },
+                { type: 'text', text: '[Customer photo]' },
+              ],
+            },
+          ],
+        })
+      )
+      .send();
+    const first = (calls[0].input as { content: unknown }[])[0];
+    expect(first.content).toEqual([
+      {
+        type: 'input_image',
+        image_url: 'data:image/png;base64,QUJD',
+        detail: 'auto',
+      },
+      { type: 'input_text', text: '[Customer photo]' },
+    ]);
+  });
+
   it('uses the Responses API with strict function tools and no server-side storage', async () => {
     const { client, calls } = fakeOpenAi([
       { output: [], output_text: 'Hello' },

@@ -62,16 +62,19 @@ export async function dispatchInboundToAiReply(
   try {
     const db = supabaseAdmin()
 
-    // AI sales agent (draft mode): queue a background run alongside the
-    // existing reply path, which continues unchanged below. With
-    // AI_AGENT_ENABLED off this returns before any database call.
-    await enqueueAgentDraftIfEnabled(db, {
+    // AI sales agent: queue a background run. In draft mode the existing
+    // reply path continues unchanged below. When the agent will answer
+    // this chat live (Phase 6 rollout), the one-shot reply stands down so
+    // the customer gets one AI reply, not two. With AI_AGENT_ENABLED off
+    // this returns 'none' before any database call.
+    const agent = await enqueueAgentDraftIfEnabled(db, {
       accountId,
       conversationId,
       contactId,
       configOwnerUserId,
       inboundMessageId,
     })
+    if (agent === 'live') return
 
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return

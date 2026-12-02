@@ -33,6 +33,13 @@ export interface AgentSettings {
    * missing column reads as false.
    */
   crmWritesEnabled: boolean;
+  /** Phase 6 rollout (migration 073). Missing columns → nothing goes live. */
+  live: {
+    percent: number;
+    schedule: 'always' | 'after_hours';
+    businessHoursStart: number;
+    businessHoursEnd: number;
+  };
 }
 
 interface Row {
@@ -53,6 +60,10 @@ interface Row {
   allowed_stage_ids: string[] | null;
   assignment_policy: AssignmentPolicy;
   crm_writes_enabled?: boolean | null;
+  live_percent?: number | null;
+  live_schedule?: 'always' | 'after_hours' | null;
+  business_hours_start?: number | null;
+  business_hours_end?: number | null;
 }
 
 /** Postgres "relation does not exist": migration 067 not applied yet. */
@@ -102,6 +113,12 @@ export function toAgentSettings(row: Row): AgentSettings | null {
     allowedStageIds: row.allowed_stage_ids ?? [],
     assignmentPolicy: row.assignment_policy,
     crmWritesEnabled: row.crm_writes_enabled === true,
+    live: {
+      percent: Math.max(0, Math.min(100, Number(row.live_percent ?? 0) || 0)),
+      schedule: row.live_schedule === 'always' ? 'always' : 'after_hours',
+      businessHoursStart: row.business_hours_start ?? 9,
+      businessHoursEnd: row.business_hours_end ?? 19,
+    },
   };
 }
 

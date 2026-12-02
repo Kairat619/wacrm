@@ -116,6 +116,13 @@ function evalSettings(accountId: string, t: EvalTarget): AgentSettings {
     allowedStageIds: [],
     assignmentPolicy: 'queue',
     crmWritesEnabled: false,
+    // Eval never sends.
+    live: {
+      percent: 0,
+      schedule: 'after_hours',
+      businessHoursStart: 9,
+      businessHoursEnd: 19,
+    },
   };
 }
 

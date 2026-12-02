@@ -1789,7 +1789,8 @@
       "notePlaceholder": "What was wrong? (optional)",
       "saveNote": "Save",
       "thanks": "Thanks, review saved.",
-      "reviewFailed": "Couldn’t save the review."
+      "reviewFailed": "Couldn’t save the review.",
+      "heldBack": "Not sent automatically: {reason}. Please reply yourself."
     }
   },
   "broadcasts": {

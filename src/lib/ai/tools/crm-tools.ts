@@ -717,6 +717,8 @@ export const handoffToHuman: AgentTool = {
       return toolOk({
         handed_off: true,
         assigned: Boolean(alreadyAssigned ?? assignee),
+        // Lets the live sender confirm nobody else took the thread since.
+        assigned_to: alreadyAssigned ?? assignee ?? null,
       });
     } catch (err) {
       return internal(err);

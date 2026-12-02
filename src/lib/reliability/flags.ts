@@ -32,3 +32,12 @@ export function outboundPersistFirstEnabled(): boolean {
 export function aiAgentEnabled(): boolean {
   return flag('AI_AGENT_ENABLED');
 }
+
+/**
+ * Kill switch for the AI agent *sending* to customers (Phase 6). Off: live
+ * accounts fall back to drafts and the one-shot auto-reply keeps replying;
+ * the inbox and CRM work as usual. Needs migration 073 and AI_AGENT_ENABLED.
+ */
+export function aiAgentSendEnabled(): boolean {
+  return flag('AI_AGENT_ENABLED') && flag('AI_AGENT_SEND_ENABLED');
+}

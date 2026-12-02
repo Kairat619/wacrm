@@ -54,6 +54,34 @@ describe('toDraftView', () => {
     expect(v.review).toEqual({ rating: null, note: null, usedDraft: false });
   });
 
+  it('carries the live send outcome (Phase 6)', () => {
+    const base = {
+      id: 'r',
+      created_at: 't',
+      mode: 'live',
+      provider: 'anthropic',
+      model: 'm',
+      outcome: 'replied',
+      outcome_detail: null,
+      draft_text: 'x',
+      tool_calls: [],
+      quotes: [],
+      cost_usd: null,
+      latency_ms: null,
+    };
+    expect(
+      toDraftView({ ...base, sent_at: '2026-12-02T10:00:00Z' }).sentAt
+    ).toBe('2026-12-02T10:00:00Z');
+    expect(
+      toDraftView({ ...base, send_blocked_reason: 'kept for a human: payment' })
+        .heldBackReason
+    ).toBe('kept for a human: payment');
+    expect(toDraftView(base)).toMatchObject({
+      sentAt: null,
+      heldBackReason: null,
+    });
+  });
+
   it('reads unverified amounts from the detail', () => {
     expect(unverifiedFromDetail('model refused; unverified_price:500')).toEqual(
       [500]

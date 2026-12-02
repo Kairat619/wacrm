@@ -1,8 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadAiConfig } from '@/lib/ai/config';
+import { engineSendText } from '@/lib/flows/meta-send';
+import { aiAgentSendEnabled } from '@/lib/reliability/flags';
 import { cancelPendingFollowups } from '@/lib/ai/tools/crm-tools';
 import { AGENT_TOOLS } from '@/lib/ai/tools/registry';
 import { runAgent, type RunAgentDeps, type RunAgentResult } from './run-agent';
+import { goesLive, sendDecision } from './rollout';
 import { loadAgentSettings } from './settings';
 
 /**
@@ -56,19 +59,27 @@ export async function enqueueAgentJob(
 }
 
 /**
- * Called from the inbound auto-reply path after its gates. Queues a draft
- * run when the agent is on for the account and no human owns the thread.
- * Returns whether a job was queued. Never throws, and with the flag off
- * it returns before touching the database.
+ * What `enqueueAgentDraftIfEnabled` did: nothing, queued a draft run, or
+ * queued a run that will answer the customer live. On `live`, the
+ * one-shot auto-reply must stand down so the customer gets one reply.
+ */
+export type EnqueueResult = 'none' | 'draft' | 'live';
+
+/**
+ * Called from the inbound auto-reply path after its gates. Queues an
+ * agent run when the agent is on for the account and no human owns the
+ * thread. Never throws, and with the flag off it returns before touching
+ * the database.
  */
 export async function enqueueAgentDraftIfEnabled(
   db: SupabaseClient,
-  args: Omit<EnqueueArgs, 'inboundMessageId'> & { inboundMessageId?: string }
-): Promise<boolean> {
+  args: Omit<EnqueueArgs, 'inboundMessageId'> & { inboundMessageId?: string },
+  now: Date = new Date()
+): Promise<EnqueueResult> {
   try {
-    if (!args.inboundMessageId) return false;
+    if (!args.inboundMessageId) return 'none';
     const settings = await loadAgentSettings(db, args.accountId);
-    if (!settings) return false;
+    if (!settings) return 'none';
     // The customer replied: any follow-up the agent scheduled is moot.
     await cancelPendingFollowups(db, {
       accountId: args.accountId,
@@ -84,15 +95,17 @@ export async function enqueueAgentDraftIfEnabled(
       assigned_agent_id: string | null;
       ai_autoreply_disabled: boolean | null;
     } | null;
-    if (!c || c.assigned_agent_id || c.ai_autoreply_disabled) return false;
+    if (!c || c.assigned_agent_id || c.ai_autoreply_disabled) return 'none';
     await enqueueAgentJob(db, {
       ...args,
       inboundMessageId: args.inboundMessageId,
     });
-    return true;
+    return goesLive(settings, args.conversationId, now, aiAgentSendEnabled())
+      ? 'live'
+      : 'draft';
   } catch (err) {
     console.error('[ai agent] enqueue failed (auto-reply continues):', err);
-    return false;
+    return 'none';
   }
 }
 
@@ -230,10 +243,30 @@ async function finishJob(
 export type ProcessOutcome =
   { kind: 'skipped'; reason: string } | { kind: 'ran'; result: RunAgentResult };
 
-async function skipReason(
+interface LatestCustomer {
+  message_id: string | null;
+  content_text: string | null;
+  created_at: string;
+}
+
+async function latestCustomerMessage(
+  db: SupabaseClient,
+  conversationId: string
+): Promise<LatestCustomer | null> {
+  const { data } = await db
+    .from('messages')
+    .select('message_id, content_text, created_at')
+    .eq('conversation_id', conversationId)
+    .eq('sender_type', 'customer')
+    .order('created_at', { ascending: false })
+    .limit(1);
+  return ((data ?? []) as LatestCustomer[])[0] ?? null;
+}
+
+async function inspectJob(
   db: SupabaseClient,
   job: AgentJobRow
-): Promise<string | null> {
+): Promise<{ skip: string } | { latest: LatestCustomer | null }> {
   const { data: conv } = await db
     .from('conversations')
     .select('assigned_agent_id, ai_autoreply_disabled')
@@ -244,39 +277,188 @@ async function skipReason(
     assigned_agent_id: string | null;
     ai_autoreply_disabled: boolean | null;
   } | null;
-  if (!c) return 'conversation not found';
-  if (c.assigned_agent_id) return 'a human owns the conversation';
-  if (c.ai_autoreply_disabled) return 'AI is paused on this conversation';
+  if (!c) return { skip: 'conversation not found' };
+  if (c.assigned_agent_id) return { skip: 'a human owns the conversation' };
+  if (c.ai_autoreply_disabled)
+    return { skip: 'AI is paused on this conversation' };
 
   // A newer customer message has its own job; answering this one would be stale.
-  const { data: latest } = await db
-    .from('messages')
-    .select('message_id')
-    .eq('conversation_id', job.conversation_id)
-    .eq('sender_type', 'customer')
-    .order('created_at', { ascending: false })
+  const latest = await latestCustomerMessage(db, job.conversation_id);
+  if (latest?.message_id && latest.message_id !== job.inbound_message_id) {
+    return { skip: 'a newer message arrived' };
+  }
+  return { latest };
+}
+
+/**
+ * True when a run of this job already reached the customer. Guards the
+ * crash case (sent, then died before the job was marked done): the
+ * re-claimed job must not send again. An unreadable answer counts as sent.
+ */
+async function jobAlreadySent(
+  db: SupabaseClient,
+  jobId: string
+): Promise<boolean> {
+  const { data, error } = await db
+    .from('ai_agent_runs')
+    .select('id')
+    .eq('job_id', jobId)
+    .not('sent_at', 'is', null)
     .limit(1);
-  const newest = ((latest ?? []) as { message_id: string | null }[])[0]
-    ?.message_id;
-  if (newest && newest !== job.inbound_message_id)
-    return 'a newer message arrived';
-  return null;
+  if (error) return true;
+  return (data ?? []).length > 0;
+}
+
+async function automationsActive(
+  db: SupabaseClient,
+  accountId: string
+): Promise<boolean> {
+  const { data } = await db
+    .from('automations')
+    .select('id')
+    .eq('account_id', accountId)
+    .eq('is_active', true)
+    .in('trigger_type', ['new_message_received', 'keyword_match'])
+    .limit(1);
+  return (data ?? []).length > 0;
+}
+
+async function recordSend(
+  db: SupabaseClient,
+  runId: string | null,
+  patch: Record<string, unknown>
+): Promise<void> {
+  if (!runId) return;
+  const { error } = await db
+    .from('ai_agent_runs')
+    .update(patch)
+    .eq('id', runId);
+  if (error)
+    console.warn('[ai agent] recording send outcome failed:', error.message);
+}
+
+export type SendText = typeof engineSendText;
+
+export interface LiveSendOutcome {
+  sent: boolean;
+  reason: string | null;
+}
+
+/**
+ * After a live run: apply the send gate, claim a reply slot atomically
+ * (re-checks no human and not paused, enforces the per-chat cap), then
+ * send. Handoff notices skip the slot (the AI just paused the thread) but
+ * only go out if the thread is still assigned as the handoff left it.
+ */
+async function deliverLiveReply(
+  db: SupabaseClient,
+  job: AgentJobRow,
+  result: RunAgentResult,
+  ctx: {
+    customer: LatestCustomer;
+    maxReplies: number;
+    now: Date;
+    sendText: SendText;
+  }
+): Promise<LiveSendOutcome> {
+  const blocked = async (reason: string): Promise<LiveSendOutcome> => {
+    await recordSend(db, result.runId, { send_blocked_reason: reason });
+    return { sent: false, reason };
+  };
+
+  if (await jobAlreadySent(db, job.id))
+    return blocked('already sent for this job');
+  const newest = await latestCustomerMessage(db, job.conversation_id);
+  const decision = sendDecision({
+    result,
+    customerText: ctx.customer.content_text ?? '',
+    customerAt: new Date(ctx.customer.created_at),
+    now: ctx.now,
+    newerInbound: Boolean(
+      newest?.message_id && newest.message_id !== job.inbound_message_id
+    ),
+    automationsActive: await automationsActive(db, job.account_id),
+  });
+  if (!decision.send) return blocked(decision.reason);
+
+  if (decision.kind === 'reply') {
+    const { data: claimed, error } = await db.rpc('claim_ai_reply_slot', {
+      conversation_id: job.conversation_id,
+      max_replies: ctx.maxReplies,
+    });
+    if (error) return blocked(`reply slot check failed: ${error.message}`);
+    if (claimed !== true)
+      return blocked('reply cap reached, or a human took over');
+  } else {
+    const { data: runRow } = await db
+      .from('ai_agent_runs')
+      .select('tool_calls')
+      .eq('id', result.runId ?? '')
+      .maybeSingle();
+    const calls = ((runRow as { tool_calls?: unknown } | null)?.tool_calls ??
+      []) as {
+      name?: string;
+      ok?: boolean;
+      output?: { handed_off?: boolean; assigned_to?: string | null };
+    }[];
+    const handoff = [...calls]
+      .reverse()
+      .find(
+        (c) => c.name === 'handoff_to_human' && c.ok && c.output?.handed_off
+      );
+    if (!handoff) return blocked('handoff was not recorded');
+    const { data: conv } = await db
+      .from('conversations')
+      .select('assigned_agent_id')
+      .eq('id', job.conversation_id)
+      .maybeSingle();
+    const current =
+      (conv as { assigned_agent_id: string | null } | null)
+        ?.assigned_agent_id ?? null;
+    if (current !== (handoff.output?.assigned_to ?? null)) {
+      return blocked('the thread changed hands after the handoff');
+    }
+  }
+
+  try {
+    const sent = await ctx.sendText({
+      accountId: job.account_id,
+      userId: job.config_owner_user_id,
+      conversationId: job.conversation_id,
+      contactId: job.contact_id,
+      text: result.draftText!.trim(),
+      aiGenerated: true,
+    });
+    await recordSend(db, result.runId, {
+      sent_at: ctx.now.toISOString(),
+      sent_message_id: sent.whatsapp_message_id,
+      send_blocked_reason: null,
+    });
+    return { sent: true, reason: null };
+  } catch (err) {
+    // Not retried: the slot is spent and a resend could double-message.
+    return blocked(
+      `send failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown'}`
+    );
+  }
 }
 
 /**
  * Run one claimed job. Re-checks ownership right before running (a rep may
- * have taken over while it was queued). Always a draft run, even for
- * accounts set to `live`: sending arrives in Phase 6. CRM writes follow
- * the account's `crm_writes_enabled` (Phase 3).
+ * have taken over while it was queued). A conversation inside the live
+ * rollout (`goesLive`) runs in `live` mode and its reply goes through
+ * `deliverLiveReply`; every other run stays a draft. CRM writes follow
+ * the mode (live always writes) and `crm_writes_enabled` for drafts.
  */
 export async function processAgentJob(
   db: SupabaseClient,
   job: AgentJobRow,
-  deps: RunAgentDeps & { now?: () => Date } = {}
+  deps: RunAgentDeps & { now?: () => Date; sendText?: SendText } = {}
 ): Promise<ProcessOutcome> {
   const now = deps.now ?? (() => new Date());
-  const reason = await skipReason(db, job);
-  if (reason) {
+  const inspected = await inspectJob(db, job);
+  if ('skip' in inspected) {
+    const reason = inspected.skip;
     await finishJob(db, job, 'done', `skipped: ${reason}`, now());
     return { kind: 'skipped', reason };
   }
@@ -299,6 +481,9 @@ export async function processAgentJob(
 
   const writesBlocked =
     job.attempts > 0 && (await earlierAttemptWrote(db, job.id));
+  const live =
+    inspected.latest !== null &&
+    goesLive(settings, job.conversation_id, now(), aiAgentSendEnabled());
 
   const result = await runAgent(
     {
@@ -309,12 +494,31 @@ export async function processAgentJob(
       configOwnerUserId: job.config_owner_user_id,
       settings,
       aiConfig,
-      mode: 'draft',
+      mode: live ? 'live' : 'draft',
       jobId: job.id,
       writesBlocked,
     },
     deps
   );
+
+  if (
+    live &&
+    inspected.latest &&
+    (result.outcome === 'replied' || result.outcome === 'handoff')
+  ) {
+    const delivery = await deliverLiveReply(db, job, result, {
+      customer: inspected.latest,
+      maxReplies: aiConfig.autoReplyMaxPerConversation,
+      now: now(),
+      sendText: deps.sendText ?? engineSendText,
+    });
+    result.detail = [
+      result.detail,
+      delivery.sent ? 'sent' : `not sent: ${delivery.reason}`,
+    ]
+      .filter(Boolean)
+      .join('; ');
+  }
 
   if (result.outcome === 'error') {
     const retry = job.attempts + 1 < job.max_attempts;

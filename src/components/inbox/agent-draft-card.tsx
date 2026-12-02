@@ -112,7 +112,8 @@ export function AgentDraftCard({
     [draft, t]
   );
 
-  if (!draft) return null;
+  // No draft yet, or the AI already sent it (it's in the thread above).
+  if (!draft || draft.sentAt) return null;
 
   const rate = async (rating: 1 | -1) => {
     const ok = await review({ rating });
@@ -180,6 +181,11 @@ export function AgentDraftCard({
               {t('unverifiedPrice', {
                 amounts: flags.unverifiedPrices.join(', '),
               })}
+            </p>
+          )}
+          {draft.heldBackReason && (
+            <p className="text-muted-foreground">
+              {t('heldBack', { reason: draft.heldBackReason })}
             </p>
           )}
           {(flags.error || flags.limit) && (

@@ -37,6 +37,12 @@ const settings = (over: Partial<AgentSettings> = {}): AgentSettings => ({
   allowedStageIds: [],
   assignmentPolicy: 'queue',
   crmWritesEnabled: false,
+  live: {
+    percent: 0,
+    schedule: 'after_hours',
+    businessHoursStart: 9,
+    businessHoursEnd: 19,
+  },
   ...over,
 });
 

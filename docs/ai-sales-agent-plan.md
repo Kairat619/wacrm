@@ -339,6 +339,30 @@ Automatic scores cover what code can check reliably (completion, grounded prices
 
 **To run the pilot:** merge #19 → add a Claude key in AI settings → `agent_mode = 'draft'` + a daily budget → `AI_AGENT_ENABLED=true` on web and worker. Then run the eval (dry run first) and let reps rate drafts for a week or two.
 
+## 12f. Phase 6 status (2 Dec 2026): controlled live replies
+
+Built. **Nothing is sent** until all four switches are on: `AI_AGENT_ENABLED`, `AI_AGENT_SEND_ENABLED`, `agent_mode = 'live'`, and `live_percent > 0` (default 0). **Do not turn sending on before the Phase 5 gates pass** (plan §14: 100% grounded prices, correct ownership and handoff). No evaluation has been run yet.
+
+- **Migration 073** (`073_ai_agent_live_rollout.sql`, **not applied yet**): `ai_agent_settings.live_percent` (0–100, stable per conversation), `live_schedule` (`after_hours` default, or `always`), `business_hours_start/end` (Almaty local hours, default 9–19); `ai_agent_runs.sent_at`, `sent_message_id`, `send_blocked_reason`.
+- **Kill switch:** `AI_AGENT_SEND_ENABLED` (web + worker). Turning it off stops all AI sends at once; drafts, the inbox and the CRM keep working, and the one-shot auto-reply resumes for those chats.
+- **Rollout** (`agent/rollout.ts`): a chat gets live replies only if the account is `live`, the send switch is on, its stable bucket (hash of the conversation id) is under `live_percent`, and, for `after_hours`, it is outside business hours. Everything else stays a draft.
+- **One AI reply per message:** for a live chat the webhook path returns before the one-shot auto-reply, so the old bot and the agent never both answer.
+- **Send gate, enforced in code before every live reply:** there is reply text; the outcome is `replied` (or `handoff`, see below); no unverified ₸ amount; no newer customer message; no active message-level automations; the message is under 23 h old; ≤ 1000 characters; and the customer's message isn't about **payment/Kaspi, ordering, discounts, returns, complaints or asking for a person** (kk/ru/en keywords; these stay with humans in the first rollout). Then `claim_ai_reply_slot` atomically re-checks that no human owns the thread, the AI isn't paused, and the per-chat cap (`auto_reply_max_per_conversation`) isn't reached. Only then `engineSendText` (marked `ai_generated`).
+- **Handoff notice:** after `handoff_to_human`, the one short "a rep will reply" message is sent only if the thread is still assigned exactly as the handoff left it. It skips the reply slot because the AI already paused the thread.
+- **Never twice:** a job that already sent (found by `sent_at` on any of its runs) never sends again, even after a crash and re-claim. A failed send is recorded and not retried.
+- **Held-back replies stay drafts:** the reason goes to `send_blocked_reason`, and the inbox card shows "Not sent automatically: …" so the rep answers. Once a reply is sent, the card hides.
+- **Monitoring:** `GET /api/ai/agent/stats?days=7` (admin) returns per-day runs, live runs, sent, held back (by reason), handoffs, errors, unverified prices, rep ratings, drafts used, cost and median latency, plus an advisory `expansion` check: no sent reply with an unverified price, errors ≤ 5%, and ≥ 30 reviewed drafts with ≥ 80% rated good.
+
+Not in Phase 6: product cards (sending product photos needs a verified public image host for store-bff's relative `uploads/…` paths), sending follow-ups (they need approved templates outside the 24 h window), and live stock (waits on Kairat619/sharapatsklad#40).
+
+### Rollout runbook
+
+1. **Preconditions:** #19 merged; 073 applied; the Phase 5 pilot ran for 1–2 weeks with the eval report's price gate at 100% and reps rating drafts mostly good; the stock source decided (until then the agent never states availability).
+2. **Start small, after hours:** `update ai_agent_settings set agent_mode = 'live', live_schedule = 'after_hours', live_percent = 10 where account_id = '<account>';` then set `AI_AGENT_SEND_ENABLED=true` on web and worker.
+3. **Watch daily:** `/api/ai/agent/stats?days=7`, the held-back reasons, rep ratings, and a sample of sent replies in the inbox.
+4. **Expand only when `expansion.ok` is true and a person agrees:** 10% → 25% → 50% → 100% after hours, then consider `live_schedule = 'always'`.
+5. **Stop at once if anything looks wrong:** set `AI_AGENT_SEND_ENABLED=false` (or `live_percent = 0`). Nothing else changes.
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

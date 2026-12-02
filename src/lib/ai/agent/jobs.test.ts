@@ -66,7 +66,7 @@ const args = {
 describe('enqueueAgentDraftIfEnabled', () => {
   it('does nothing, and touches no table, while the flag is off', async () => {
     const { db, queries } = fakeDb(() => ({ data: settingsRow }));
-    expect(await enqueueAgentDraftIfEnabled(db, args)).toBe(false);
+    expect(await enqueueAgentDraftIfEnabled(db, args)).toBe('none');
     expect(queries).toHaveLength(0);
   });
 
@@ -79,7 +79,7 @@ describe('enqueueAgentDraftIfEnabled', () => {
           ? { data: { assigned_agent_id: null, ai_autoreply_disabled: false } }
           : {}
     );
-    expect(await enqueueAgentDraftIfEnabled(db, args)).toBe(true);
+    expect(await enqueueAgentDraftIfEnabled(db, args)).toBe('draft');
     const insert = queries.find((q) => q.table === 'ai_agent_jobs');
     expect(insert?.payload).toMatchObject({
       inbound_message_id: 'wamid.1',
@@ -101,7 +101,7 @@ describe('enqueueAgentDraftIfEnabled', () => {
         ? { data: settingsRow }
         : { data: { assigned_agent_id: 'rep', ai_autoreply_disabled: false } }
     );
-    expect(await enqueueAgentDraftIfEnabled(owned.db, args)).toBe(false);
+    expect(await enqueueAgentDraftIfEnabled(owned.db, args)).toBe('none');
     const broken = fakeDb((q) =>
       q.table === 'ai_agent_settings'
         ? { data: settingsRow }
@@ -109,7 +109,7 @@ describe('enqueueAgentDraftIfEnabled', () => {
           ? { data: { assigned_agent_id: null, ai_autoreply_disabled: false } }
           : { error: { message: 'db down' } }
     );
-    expect(await enqueueAgentDraftIfEnabled(broken.db, args)).toBe(false);
+    expect(await enqueueAgentDraftIfEnabled(broken.db, args)).toBe('none');
   });
 });
 

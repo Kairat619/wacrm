@@ -20,10 +20,15 @@ export interface AgentRunRow {
   review_rating?: number | null;
   review_note?: string | null;
   used_draft?: boolean | null;
+  sent_at?: string | null;
+  send_blocked_reason?: string | null;
 }
 
-export const DRAFT_RUN_COLUMNS =
-  'id, created_at, mode, provider, model, outcome, outcome_detail, draft_text, tool_calls, quotes, cost_usd, latency_ms, review_rating, review_note, used_draft';
+/**
+ * `*` rather than a column list, so the card keeps working whichever of
+ * migrations 072–073 are applied (missing columns read as undefined).
+ */
+export const DRAFT_RUN_COLUMNS = '*';
 
 export interface AgentDraftView {
   runId: string;
@@ -51,6 +56,10 @@ export interface AgentDraftView {
   costUsd: number | null;
   latencyMs: number | null;
   review: { rating: 1 | -1 | null; note: string | null; usedDraft: boolean };
+  /** Phase 6: the reply already went to the customer (the card hides). */
+  sentAt: string | null;
+  /** Phase 6: why a live reply stayed a draft, for the rep. */
+  heldBackReason: string | null;
 }
 
 export function unverifiedFromDetail(detail: string | null): number[] {
@@ -102,6 +111,8 @@ export function toDraftView(row: AgentRunRow): AgentDraftView {
       note: row.review_note ?? null,
       usedDraft: row.used_draft === true,
     },
+    sentAt: row.sent_at ?? null,
+    heldBackReason: row.send_blocked_reason ?? null,
   };
 }
 

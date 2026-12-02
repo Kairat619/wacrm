@@ -52,6 +52,10 @@ export function fakeDb(respond: (q: FakeQuery) => FakeResponse) {
         q.filters.or = expr;
         return b;
       },
+      not(col: string, op: string, val: unknown) {
+        q.filters[`${col}:not.${op}`] = val;
+        return b;
+      },
       gt(col: string, val: unknown) {
         q.filters[`${col}>`] = val;
         return b;
@@ -98,6 +102,17 @@ export function fakeDb(respond: (q: FakeQuery) => FakeResponse) {
 
   const db = {
     from: (table: string) => builder(table),
+    rpc: (name: string, args: unknown) => {
+      const q: FakeQuery = {
+        table: `rpc:${name}`,
+        op: 'select',
+        filters: {},
+        payload: args,
+      };
+      queries.push(q);
+      const r = respond(q);
+      return Promise.resolve({ data: r.data ?? null, error: r.error ?? null });
+    },
   } as unknown as SupabaseClient;
   return { db, queries };
 }

@@ -3127,7 +3127,10 @@
       "missingBaseUrl": "Укажите Base URL для OpenAI-совместимого API.",
       "providerOpenAiCompatible": "OpenAI-совместимый API",
       "baseUrl": "Base URL",
-      "baseUrlHint": "Base URL для OpenAI-совместимого API, например https://api.groq.com/openai/v1. /chat/completions добавляется автоматически, если вы не указали этот путь сами."
+      "baseUrlHint": "Base URL для OpenAI-совместимого API, например https://api.groq.com/openai/v1. /chat/completions добавляется автоматически, если вы не указали этот путь сами.",
+      "transcriptionKey": "Ключ OpenAI для голосовых сообщений",
+      "optionalTranscription": "(необязательно — чтобы ИИ-продавец понимал голосовые)",
+      "transcriptionHint": "Используется только для расшифровки голосовых сообщений клиентов для ИИ-продавца (Claude не умеет расшифровывать аудио). Оставьте пустым, чтобы использовать ключ базы знаний, если он задан."
     },
     "aiKnowledge": {
       "loadFailed": "Failed to load knowledge base",

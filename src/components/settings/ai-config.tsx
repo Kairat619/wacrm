@@ -71,6 +71,10 @@ export function AiConfig() {
   const [embeddingsKey, setEmbeddingsKey] = useState('');
   const [embeddingsKeyEdited, setEmbeddingsKeyEdited] = useState(false);
   const [hasStoredEmbeddingsKey, setHasStoredEmbeddingsKey] = useState(false);
+  // Optional OpenAI key for voice-note transcription (AI sales agent).
+  const [transcriptionKey, setTranscriptionKey] = useState('');
+  const [transcriptionKeyEdited, setTranscriptionKeyEdited] = useState(false);
+  const [hasStoredTranscriptionKey, setHasStoredTranscriptionKey] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
@@ -110,6 +114,9 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(Boolean(data.has_embeddings_key));
         setEmbeddingsKey(data.has_embeddings_key ? MASKED_KEY : '');
         setEmbeddingsKeyEdited(false);
+        setHasStoredTranscriptionKey(Boolean(data.has_transcription_key));
+        setTranscriptionKey(data.has_transcription_key ? MASKED_KEY : '');
+        setTranscriptionKeyEdited(false);
       }
     } catch {
       toast.error(t('loadFailed'));
@@ -146,12 +153,17 @@ export function AiConfig() {
   const embeddingsKeyPayload = () =>
     embeddingsKeyEdited ? embeddingsKey.trim() || null : undefined;
 
+  // Same rules as the embeddings key.
+  const transcriptionKeyPayload = () =>
+    transcriptionKeyEdited ? transcriptionKey.trim() || null : undefined;
+
   const buildBody = () => ({
     provider,
     model: model.trim(),
     base_url: provider === 'openai_compatible' ? baseUrl.trim() : null,
     api_key: keyPayload(),
     embeddings_api_key: embeddingsKeyPayload(),
+    transcription_api_key: transcriptionKeyPayload(),
     system_prompt: systemPrompt.trim() || null,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
@@ -408,6 +420,36 @@ export function AiConfig() {
                 {t('embeddingsHint', {
                   sameKeyText: provider === 'openai' ? t('sameKeyText') : '',
                 })}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="ai-transcription-key">
+                {t('transcriptionKey')}{' '}
+                <span className="font-normal text-muted-foreground">
+                  {t('optionalTranscription')}
+                </span>
+              </Label>
+              <Input
+                id="ai-transcription-key"
+                type="password"
+                value={transcriptionKey}
+                onChange={(e) => {
+                  setTranscriptionKey(e.target.value);
+                  setTranscriptionKeyEdited(true);
+                }}
+                onFocus={() => {
+                  if (!transcriptionKeyEdited && hasStoredTranscriptionKey) {
+                    setTranscriptionKey('');
+                    setTranscriptionKeyEdited(true);
+                  }
+                }}
+                placeholder="sk-... (OpenAI)"
+                disabled={disabled}
+                autoComplete="off"
+              />
+              <p className="text-xs text-muted-foreground">
+                {t('transcriptionHint')}
               </p>
             </div>
           </CardContent>

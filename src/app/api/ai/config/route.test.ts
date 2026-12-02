@@ -60,6 +60,11 @@ vi.mock('@/lib/ai/embeddings', () => ({
   embedTexts: async () => [],
 }))
 
+vi.mock('@/lib/ai/agent/transcribe', () => ({
+  checkTranscriptionKey: async (key: string) =>
+    key === 'bad-key' ? 'OpenAI rejected the key' : null,
+}))
+
 import { POST } from './route'
 import { __resetRateLimitForTests } from '@/lib/rate-limit'
 
@@ -133,5 +138,29 @@ describe('POST /api/ai/config stored key reuse', () => {
       { provider: 'openai_compatible', apiKey: 'new-key', baseUrl: 'https://1.1.1.1/v1' },
     ])
     expect(h.updates[0]).toMatchObject({ base_url: 'https://1.1.1.1/v1', api_key: 'enc:new-key' })
+  })
+})
+
+describe('POST /api/ai/config voice transcription key', () => {
+  const base = { provider: 'openai_compatible', model: 'm' }
+
+  it('checks a new key, then stores it encrypted', async () => {
+    const res = await post({ ...base, transcription_api_key: ' sk-voice ' })
+    expect(res.status).toBe(200)
+    expect(h.updates[0]).toMatchObject({ transcription_api_key: 'enc:sk-voice' })
+  })
+
+  it('refuses a key OpenAI rejects, and saves nothing', async () => {
+    const res = await post({ ...base, transcription_api_key: 'bad-key' })
+    expect(res.status).toBe(400)
+    expect(res.body.code).toBe('transcription_key_invalid')
+    expect(h.updates).toHaveLength(0)
+  })
+
+  it('clears the key on null and leaves it alone when absent', async () => {
+    await post({ ...base, transcription_api_key: null })
+    expect(h.updates[0]).toHaveProperty('transcription_api_key', null)
+    await post({ ...base })
+    expect(h.updates[1]).not.toHaveProperty('transcription_api_key')
   })
 })

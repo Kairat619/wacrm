@@ -5,6 +5,7 @@ import { createMediaLoader, type MediaLoader } from './media';
 import { historyText } from './provider';
 import {
   createOpenAiTranscriber,
+  loadTranscriptionKey,
   openAiKeyFor,
   type Transcriber,
 } from './transcribe';
@@ -261,7 +262,16 @@ export async function runAgent(
       }
     }
 
-    const openAiKey = openAiKeyFor(input.settings, input.aiConfig);
+    // Voice notes: the dedicated transcription key from AI settings wins;
+    // otherwise any OpenAI key the account already has.
+    const openAiKey =
+      deps.transcribe !== undefined
+        ? null
+        : openAiKeyFor(
+            input.settings,
+            input.aiConfig,
+            await loadTranscriptionKey(input.db, input.accountId)
+          );
     const history = await buildAgentHistory(
       input.db,
       input.conversationId,

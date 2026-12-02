@@ -3127,7 +3127,10 @@
       "missingBaseUrl": "OpenAI-үйлесімді API үшін Base URL енгізіңіз.",
       "providerOpenAiCompatible": "OpenAI-үйлесімді API",
       "baseUrl": "Base URL",
-      "baseUrlHint": "OpenAI-үйлесімді API үшін Base URL, мысалы https://api.groq.com/openai/v1. Бұл жолды өзіңіз көрсетпесеңіз, /chat/completions автоматты түрде қосылады."
+      "baseUrlHint": "OpenAI-үйлесімді API үшін Base URL, мысалы https://api.groq.com/openai/v1. Бұл жолды өзіңіз көрсетпесеңіз, /chat/completions автоматты түрде қосылады.",
+      "transcriptionKey": "Дауыстық хабарламаларға арналған OpenAI кілті",
+      "optionalTranscription": "(міндетті емес — ЖИ сатушы дауыстық хабарламаларды түсінуі үшін)",
+      "transcriptionHint": "Тек ЖИ сатушыға клиенттердің дауыстық хабарламаларын мәтінге айналдыру үшін қолданылады (Claude аудионы мәтінге айналдыра алмайды). Бос қалдырсаңыз, білім қорының кілті (бар болса) қолданылады."
     },
     "aiKnowledge": {
       "loadFailed": "Failed to load knowledge base",

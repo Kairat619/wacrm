@@ -3127,7 +3127,10 @@
       "missingBaseUrl": "Enter the Base URL for the OpenAI-compatible API.",
       "providerOpenAiCompatible": "OpenAI-compatible API",
       "baseUrl": "Base URL",
-      "baseUrlHint": "Base URL for the OpenAI-compatible API, for example https://api.groq.com/openai/v1. /chat/completions is added automatically unless you include that path yourself."
+      "baseUrlHint": "Base URL for the OpenAI-compatible API, for example https://api.groq.com/openai/v1. /chat/completions is added automatically unless you include that path yourself.",
+      "transcriptionKey": "OpenAI key for voice messages",
+      "optionalTranscription": "(optional — lets the AI sales agent understand voice notes)",
+      "transcriptionHint": "Used only to transcribe customers’ voice messages for the AI sales agent (Claude can’t transcribe audio). Leave empty to use your knowledge-base key, if it’s set."
     },
     "aiKnowledge": {
       "loadFailed": "Failed to load knowledge base",
@@ -3258,7 +3261,8 @@
       "noAgentConfigured": "No agent configured yet. Add your provider key in Setup.",
       "enterApiKey": "Enter an API key to test.",
       "validateFailed": "Could not validate the API key.",
-      "loadUsageFailed": "Failed to load usage"
+      "loadUsageFailed": "Failed to load usage",
+      "transcriptionKeyError": "Voice transcription key: {message}"
     },
     "common": {
       "failedToLoadConversation": "Failed to load conversation",

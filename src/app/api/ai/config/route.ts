@@ -8,6 +8,7 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { validateAiCredentials } from '@/lib/ai/validate'
 import { embedTexts } from '@/lib/ai/embeddings'
+import { checkTranscriptionKey } from '@/lib/ai/agent/transcribe'
 import { AiError, type AiProvider } from '@/lib/ai/types'
 import { normalizeOpenAiCompatibleBaseUrl } from '@/lib/ai/providers/openai-compatible'
 import { canReuseStoredAiKey } from '@/lib/ai/stored-key'
@@ -52,10 +53,20 @@ export async function GET() {
     // The keys are selected only to derive the has_* flags; neither is
     // returned to the client.
     const { api_key, embeddings_api_key, ...safe } = data
+    // The voice-transcription key (migration 075) is read on its own so a
+    // missing column can never break this page; only its presence is sent.
+    const { data: transcription } = await supabase
+      .from('ai_configs')
+      .select('transcription_api_key')
+      .eq('account_id', accountId)
+      .maybeSingle()
     return NextResponse.json({
       configured: true,
       has_key: !!api_key,
       has_embeddings_key: !!embeddings_api_key,
+      has_transcription_key: !!(
+        transcription as { transcription_api_key?: string | null } | null
+      )?.transcription_api_key,
       ...safe,
     })
   } catch (err) {
@@ -132,6 +143,14 @@ export async function POST(request: Request) {
         ? body.embeddings_api_key.trim()
         : ''
     const clearEmbeddingsKey = body.embeddings_api_key === null
+
+    // Voice-transcription key (optional, OpenAI, for the AI sales agent):
+    // same set / clear / leave-unchanged rules as the embeddings key.
+    const rawTranscriptionKey =
+      typeof body.transcription_api_key === 'string'
+        ? body.transcription_api_key.trim()
+        : ''
+    const clearTranscriptionKey = body.transcription_api_key === null
 
     // Reuse the stored key when the form didn't send a fresh one.
     const { data: existing } = await supabase
@@ -222,6 +241,18 @@ export async function POST(request: Request) {
       }
     }
 
+    // Check a new transcription key before storing it (a free model
+    // lookup: confirms the key and that the transcription model exists).
+    if (rawTranscriptionKey) {
+      const problem = await checkTranscriptionKey(rawTranscriptionKey)
+      if (problem) {
+        return NextResponse.json(
+          { error: t('ai.transcriptionKeyError', { message: problem }), code: 'transcription_key_invalid' },
+          { status: 400 },
+        )
+      }
+    }
+
     const encryptedKey = rawKey ? encrypt(rawKey) : null
     const shared: Record<string, unknown> = {
       provider,
@@ -239,6 +270,13 @@ export async function POST(request: Request) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey)
     } else if (clearEmbeddingsKey) {
       shared.embeddings_api_key = null
+    }
+    // Written only when set or cleared, so ordinary saves never touch the
+    // column (and keep working even before migration 075).
+    if (rawTranscriptionKey) {
+      shared.transcription_api_key = encrypt(rawTranscriptionKey)
+    } else if (clearTranscriptionKey) {
+      shared.transcription_api_key = null
     }
 
     if (existing) {

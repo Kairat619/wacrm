@@ -14,11 +14,91 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 }));
 
 import { baseMime, createMediaLoader } from './media';
+import OpenAI from 'openai';
 import {
+  checkTranscriptionKey,
   createOpenAiTranscriber,
+  loadTranscriptionKey,
   openAiKeyFor,
   transcribeModel,
 } from './transcribe';
+
+describe('voice transcription key', () => {
+  const anthropicOnly = {
+    provider: 'anthropic' as const,
+    apiKey: null,
+    fallback: null,
+  };
+
+  it('prefers the dedicated key, then other OpenAI keys, then the knowledge-base key', () => {
+    expect(
+      openAiKeyFor(
+        anthropicOnly,
+        { provider: 'openai', apiKey: 'main', embeddingsApiKey: 'emb' },
+        'voice'
+      )
+    ).toBe('voice');
+    expect(
+      openAiKeyFor(anthropicOnly, {
+        provider: 'openai',
+        apiKey: 'main',
+        embeddingsApiKey: 'emb',
+      })
+    ).toBe('main');
+    expect(
+      openAiKeyFor(anthropicOnly, {
+        provider: 'anthropic',
+        apiKey: 'ant',
+        embeddingsApiKey: 'emb',
+      })
+    ).toBe('emb');
+    expect(
+      openAiKeyFor(anthropicOnly, {
+        provider: 'anthropic',
+        apiKey: 'ant',
+        embeddingsApiKey: null,
+      })
+    ).toBeNull();
+  });
+
+  it('loads and decrypts the stored key, and tolerates its absence', async () => {
+    const stored = fakeDb(() => ({
+      data: { transcription_api_key: 'enc' },
+    })).db;
+    expect(await loadTranscriptionKey(stored, 'acc')).toBe('plain-enc');
+    const none = fakeDb(() => ({ data: { transcription_api_key: null } })).db;
+    expect(await loadTranscriptionKey(none, 'acc')).toBeNull();
+    const before075 = fakeDb(() => ({
+      error: { code: '42703', message: 'no column' },
+    })).db;
+    expect(await loadTranscriptionKey(before075, 'acc')).toBeNull();
+  });
+
+  it('checks a key by looking up the transcription model', async () => {
+    const retrieve = vi.fn(async () => ({ id: 'gpt-4o-mini-transcribe' }));
+    expect(
+      await checkTranscriptionKey('k', { models: { retrieve } } as never)
+    ).toBeNull();
+    expect(retrieve).toHaveBeenCalledWith(transcribeModel());
+
+    const fail = (err: unknown) =>
+      ({ models: { retrieve: vi.fn().mockRejectedValue(err) } }) as never;
+    const auth = Object.create(OpenAI.AuthenticationError.prototype);
+    const missing = Object.assign(
+      Object.create(OpenAI.NotFoundError.prototype),
+      { status: 404 }
+    );
+    expect(await checkTranscriptionKey('k', fail(auth))).toBe(
+      'OpenAI rejected the key'
+    );
+    expect(await checkTranscriptionKey('k', fail(missing))).toMatch(
+      /is not available on this OpenAI account/
+    );
+    expect(await checkTranscriptionKey('k', fail(new Error('offline')))).toBe(
+      'could not reach OpenAI'
+    );
+  });
+});
 
 afterEach(() => {
   h.getMediaUrl.mockReset();

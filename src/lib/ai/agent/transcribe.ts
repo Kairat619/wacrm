@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import OpenAI, { toFile } from 'openai';
 import type { AiConfig } from '@/lib/ai/types';
+import { decrypt } from '@/lib/whatsapp/encryption';
 import type { AgentSettings } from './settings';
 
 /**
@@ -17,15 +18,75 @@ export function transcribeModel(): string {
   );
 }
 
-/** An OpenAI key the account already configured, or null. */
+/**
+ * The OpenAI key to transcribe with, or null. In order: the dedicated
+ * voice-transcription key from AI settings (migration 075); an OpenAI
+ * agent key or fallback key; an OpenAI main AI key; the knowledge-base
+ * (embeddings) key, which is always an OpenAI key.
+ */
 export function openAiKeyFor(
   settings: Pick<AgentSettings, 'provider' | 'apiKey' | 'fallback'>,
-  aiConfig: Pick<AiConfig, 'provider' | 'apiKey'>
+  aiConfig: Pick<AiConfig, 'provider' | 'apiKey'> &
+    Partial<Pick<AiConfig, 'embeddingsApiKey'>>,
+  transcriptionKey: string | null = null
 ): string | null {
+  if (transcriptionKey) return transcriptionKey;
   if (settings.provider === 'openai' && settings.apiKey) return settings.apiKey;
   if (settings.fallback?.provider === 'openai') return settings.fallback.apiKey;
   if (aiConfig.provider === 'openai') return aiConfig.apiKey;
-  return null;
+  return aiConfig.embeddingsApiKey ?? null;
+}
+
+/**
+ * The account's dedicated transcription key, decrypted, or null (none
+ * set, undecryptable, or migration 075 not applied). Never throws.
+ */
+export async function loadTranscriptionKey(
+  db: SupabaseClient,
+  accountId: string
+): Promise<string | null> {
+  try {
+    const { data, error } = await db
+      .from('ai_configs')
+      .select('transcription_api_key')
+      .eq('account_id', accountId)
+      .maybeSingle();
+    const stored = (data as { transcription_api_key?: string | null } | null)
+      ?.transcription_api_key;
+    if (error || !stored) return null;
+    return decrypt(stored);
+  } catch {
+    console.warn(
+      `[ai agent] transcription key for account ${accountId} could not be read — voice notes stay untranscribed.`
+    );
+    return null;
+  }
+}
+
+/**
+ * Check a transcription key before it is saved: look up the configured
+ * transcription model with it. Free (no audio sent), and confirms both
+ * that the key works and that the model is available on that account.
+ * Returns null when fine, otherwise a short reason.
+ */
+export async function checkTranscriptionKey(
+  apiKey: string,
+  client?: Pick<OpenAI, 'models'>
+): Promise<string | null> {
+  const c = client ?? new OpenAI({ apiKey, timeout: 15_000, maxRetries: 0 });
+  try {
+    await c.models.retrieve(transcribeModel());
+    return null;
+  } catch (err) {
+    if (err instanceof OpenAI.AuthenticationError)
+      return 'OpenAI rejected the key';
+    if (err instanceof OpenAI.NotFoundError) {
+      return `model ${transcribeModel()} is not available on this OpenAI account`;
+    }
+    if (err instanceof OpenAI.APIError)
+      return `OpenAI error ${err.status ?? ''}`.trim();
+    return 'could not reach OpenAI';
+  }
 }
 
 export type Transcriber = (args: {

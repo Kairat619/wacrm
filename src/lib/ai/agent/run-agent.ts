@@ -304,6 +304,7 @@ export async function runAgent(
       configOwnerUserId: input.configOwnerUserId,
       settings: input.settings,
       handoffAgentId: input.aiConfig.handoffAgentId,
+      aiSeatUserId: input.settings.aiSeatUserId,
       allowWrites: crmWritesAllowed(input),
       now,
       fetchImpl: deps.fetchImpl ?? fetch,

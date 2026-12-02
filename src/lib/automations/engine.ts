@@ -24,6 +24,7 @@ import {
   rotationPool,
   type RotationMember,
 } from './round-robin'
+import { seatToSkipInRotation } from '@/lib/ai/agent/seat'
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write'
 import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
 import { engineSendText, engineSendTemplate, engineSendInteractive } from './meta-send'
@@ -873,11 +874,20 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
           .from('profiles')
           .select('user_id, account_role')
           .eq('account_id', args.automation.account_id)
+        // The AI's own seat (Aigul) takes chats only while it can answer
+        // them live; otherwise it sits out of the rotation so no customer
+        // is assigned to an AI that won't reply. Null = rotate as usual.
+        const skipSeat = await seatToSkipInRotation(db, args.automation.account_id)
         const members = ((profiles ?? []) as {
           user_id: string
           account_role: RotationMember['role']
-        }[]).map((p) => ({ user_id: p.user_id, role: p.account_role }))
-        const pool = rotationPool(members, cfg.agent_ids)
+        }[])
+          .filter((p) => p.user_id !== skipSeat)
+          .map((p) => ({ user_id: p.user_id, role: p.account_role }))
+        const pool = rotationPool(
+          members,
+          cfg.agent_ids?.filter((id) => id !== skipSeat),
+        )
         if (pool.length === 0) return 'no agent resolved'
 
         // The turn is how many times this step has already assigned

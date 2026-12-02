@@ -123,6 +123,7 @@ function evalSettings(accountId: string, t: EvalTarget): AgentSettings {
       businessHoursStart: 9,
       businessHoursEnd: 19,
     },
+    aiSeatUserId: null,
   };
 }
 

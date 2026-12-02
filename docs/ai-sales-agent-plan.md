@@ -363,6 +363,36 @@ Not in Phase 6: product cards (sending product photos needs a verified public im
 4. **Expand only when `expansion.ok` is true and a person agrees:** 10% → 25% → 50% → 100% after hours, then consider `live_schedule = 'always'`.
 5. **Stop at once if anything looks wrong:** set `AI_AGENT_SEND_ENABLED=false` (or `live_percent = 0`). Nothing else changes.
 
+## 12g. The AI's own seat: "Aigul" (2 Dec 2026)
+
+**Why:** the account's round-robin automation assigns almost every new chat to a rep on arrival (638 of 641 in a week), so an "unassigned chats only" rollout would never go live. Instead, the AI gets its own team member. Round-robin gives Aigul her share of new chats, she answers them, and she hands them to people when she can't.
+
+Built (migration `074_ai_agent_seat.sql`, **applied to production on 2 Dec 2026**; the seat is not set yet):
+
+- `ai_agent_settings.ai_seat_user_id`: Aigul's user id. A chat assigned to her is the AI's. A chat assigned to anyone else, or where the AI is paused, stays draft-only with no CRM writes.
+- **Live replies in Aigul's chats** use the Phase 6 send gate plus a new `claim_ai_seat_reply_slot(...)`, which atomically checks the chat is still assigned to Aigul, not paused, and under the per-chat cap. Replies are sent under Aigul's user. `live_percent` doesn't apply to her chats (her share is the rotation); her `live_schedule` and business hours do.
+- **A customer is never left with Aigul unanswered:**
+  1. **Round-robin skips Aigul while her seat is closed:** sending off, account not in `live` mode, or outside her schedule. Adding her to the team early is therefore safe; she simply gets no chats.
+  2. **Immediate release:** whenever the AI doesn't send a reply in one of her chats (seat closed, a topic kept for humans, unverified price, reply cap, error or limit), the chat moves to a human at once. The move only happens if it's still hers. It goes by the account's handoff policy, never to Aigul, or to the shared queue for `queue`. A banner and contact note give the reason and the AI's draft.
+  3. **Safety-net sweep** (worker task `ai-seat-sweep`, every 30 s, runs even with `AI_AGENT_ENABLED` off): any chat of hers whose newest message is from the customer and over 2 minutes old is released the same way.
+- **Handoffs from Aigul** (`handoff_to_human`) move the chat to a human. Aigul is never picked in the handoff rotation, and a `handoff_agent` that is Aigul counts as unset.
+- A rep can take one of her chats any time with **Take over**; it then becomes theirs (drafts only).
+
+### Setting up Aigul
+
+1. ~~Apply migration 074~~ (done).
+2. **In Team settings, invite a member** with the role **agent** and a name that shows it's an assistant, e.g. "Aigul (AI)". Use an email you control and accept the invite once. Nobody needs to log in as her afterwards.
+3. Find her user id and store it:
+   ```sql
+   select user_id, full_name from profiles where account_id = '<account>' order by created_at desc;
+   update ai_agent_settings set ai_seat_user_id = '<aigul user_id>' where account_id = '<account>';
+   ```
+4. Leave the rest as it is. While sending is off she is skipped by round-robin, so nothing changes for customers or reps.
+5. **To let her answer**, after the Phase 5 pilot gates pass: `agent_mode = 'live'`, `live_schedule` (`after_hours` first), `business_hours_start = 10`, `business_hours_end = 18`, then `AI_AGENT_SEND_ENABLED=true` on web and worker. Round-robin starts giving her chats.
+6. **To stop her:** `AI_AGENT_SEND_ENABLED=false`. She stops receiving chats at once, and any she holds are released to humans within minutes.
+
+Known gaps: Sunday isn't treated as a day off by the schedule; a chat assigned to Aigul by a rep by hand follows the same rules (answered when open, released otherwise).
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

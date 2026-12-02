@@ -40,6 +40,11 @@ export interface AgentSettings {
     businessHoursStart: number;
     businessHoursEnd: number;
   };
+  /**
+   * The AI's own team seat ("Aigul", migration 074): chats assigned to
+   * this user are the AI's to answer. Null: no seat.
+   */
+  aiSeatUserId: string | null;
 }
 
 interface Row {
@@ -64,6 +69,7 @@ interface Row {
   live_schedule?: 'always' | 'after_hours' | null;
   business_hours_start?: number | null;
   business_hours_end?: number | null;
+  ai_seat_user_id?: string | null;
 }
 
 /** Postgres "relation does not exist": migration 067 not applied yet. */
@@ -119,6 +125,7 @@ export function toAgentSettings(row: Row): AgentSettings | null {
       businessHoursStart: row.business_hours_start ?? 9,
       businessHoursEnd: row.business_hours_end ?? 19,
     },
+    aiSeatUserId: row.ai_seat_user_id ?? null,
   };
 }
 

@@ -14,6 +14,7 @@ import {
 } from '@/lib/media-jobs/r2-storage';
 import { logEvent } from '@/lib/observability/log';
 import { claimAgentJobs, processAgentJob } from '@/lib/ai/agent/jobs';
+import { sweepSeatChats } from '@/lib/ai/agent/seat';
 import {
   aiAgentEnabled,
   durableWebhookIntakeEnabled,
@@ -212,6 +213,17 @@ async function main(): Promise<void> {
   if (aiAgentEnabled()) {
     tasks.push(agentTask());
   }
+  // Always on, whatever the flags: if the AI's seat (Aigul) has chats it
+  // isn't answering (agent switched off, worker was down, budget hit),
+  // this hands them to a human. A no-op for accounts without a seat.
+  tasks.push({
+    name: 'ai-seat-sweep',
+    intervalMs: 30_000,
+    async run() {
+      const released = await sweepSeatChats(db);
+      if (released > 0) logEvent('warn', 'ai_seat.released', { released });
+    },
+  });
   if (outboundPersistFirstEnabled()) {
     tasks.push({
       name: 'outbound-retries',

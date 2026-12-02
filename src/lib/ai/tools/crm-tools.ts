@@ -1,9 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import {
-  agentForTurn,
-  rotationPool,
-  type RotationMember,
-} from '@/lib/automations/round-robin';
+import { resolveHumanAssignee } from '@/lib/ai/agent/seat';
 import type { StringSchema } from './schema';
 import {
   toolError,
@@ -107,31 +103,6 @@ async function findOpenDeal(ctx: ToolContext): Promise<OpenDeal | null> {
     .limit(1);
   if (error) throw new Error(`deal lookup failed: ${error.message}`);
   return ((data ?? [])[0] as OpenDeal | undefined) ?? null;
-}
-
-async function resolveAssignee(ctx: ToolContext): Promise<string | null> {
-  const policy = ctx.settings.assignmentPolicy;
-  if (policy === 'queue') return null;
-  if (policy === 'handoff_agent') return ctx.handoffAgentId;
-
-  const { data: profiles } = await ctx.db
-    .from('profiles')
-    .select('user_id, account_role')
-    .eq('account_id', ctx.accountId);
-  const members = (
-    (profiles ?? []) as {
-      user_id: string;
-      account_role: RotationMember['role'];
-    }[]
-  ).map((p) => ({ user_id: p.user_id, role: p.account_role }));
-  const pool = rotationPool(members);
-  // Turn = handoffs the agent has made before, so leads walk the pool in order.
-  const { count } = await ctx.db
-    .from('ai_agent_runs')
-    .select('id', { count: 'exact', head: true })
-    .eq('account_id', ctx.accountId)
-    .eq('outcome', 'handoff');
-  return agentForTurn(pool, count ?? 0) ?? null;
 }
 
 function internal(err: unknown) {
@@ -666,9 +637,20 @@ export const handoffToHuman: AgentTool = {
         .maybeSingle();
       if (convErr) throw new Error(convErr.message);
       if (!conv) return toolError('not_found', 'Conversation not found.');
-      const alreadyAssigned = (conv as { assigned_agent_id: string | null })
+      const owner = (conv as { assigned_agent_id: string | null })
         .assigned_agent_id;
-      const assignee = alreadyAssigned ? null : await resolveAssignee(ctx);
+      // The AI's own seat (Aigul) doesn't count as a human owner: handing
+      // off from the seat moves the chat to a person.
+      const fromSeat = Boolean(owner && owner === ctx.aiSeatUserId);
+      const alreadyAssigned = fromSeat ? null : owner;
+      const assignee = alreadyAssigned
+        ? null
+        : await resolveHumanAssignee(ctx.db, {
+            accountId: ctx.accountId,
+            policy: ctx.settings.assignmentPolicy,
+            handoffAgentId: ctx.handoffAgentId,
+            aiSeatUserId: ctx.aiSeatUserId ?? null,
+          });
 
       ctx.state.handedOff = true;
       if (!ctx.allowWrites) {
@@ -682,8 +664,11 @@ export const handoffToHuman: AgentTool = {
         ai_autoreply_disabled: true,
         ai_handoff_summary: note,
       };
-      // Never replace a human who already owns the thread.
-      if (!alreadyAssigned && assignee) update.assigned_agent_id = assignee;
+      // Never replace a human who already owns the thread. From the seat,
+      // always move it, to the queue (null) if no human was resolved.
+      if (fromSeat) update.assigned_agent_id = assignee;
+      else if (!alreadyAssigned && assignee)
+        update.assigned_agent_id = assignee;
       const { error } = await ctx.db
         .from('conversations')
         .update(update)

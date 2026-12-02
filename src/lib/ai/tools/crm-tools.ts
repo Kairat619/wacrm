@@ -595,7 +595,7 @@ export const handoffToHuman: AgentTool = {
   name: 'handoff_to_human',
   kind: 'write',
   description:
-    'Hand the conversation to a human sales rep and stop replying. Use when the customer is ready to order or pay, asks for a discount or special terms, asks for a person, complains, or when you are unsure or a tool failed. After this, send at most one short message saying a rep will reply.',
+    'Hand the conversation to a human sales rep and stop replying. Use when the customer is ready to order or pay, asks for a discount or special terms, asks for a person, complains, or when you are unsure what they want or a tool returned an error. Not for unconfirmed stock alone: say a rep will confirm availability and keep helping. After this, send at most one short message saying a rep will reply.',
   inputSchema: {
     type: 'object',
     properties: {

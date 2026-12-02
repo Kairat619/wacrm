@@ -262,6 +262,31 @@ Before Phase 2: apply 067–069; answer open questions 1–3; set the leads pipe
 - An `ai_agent_settings` row exists for the account with `agent_mode = off`, the leads pipeline set to Сату каналы, and the landing stage set to AI лид.
 - Stock locations that count as available for WhatsApp sales: **Сату қойма (WH-Sales) + Орталық СКЛАД (WH-MAIN)**, summed. They must be read from a SharapatSKLAD API.
 
+## 12b. Phase 2 status (2 Dec 2026): agent loop, draft mode
+
+Built, behind `AI_AGENT_ENABLED` (still off in production):
+
+- `src/lib/ai/agent/provider.ts`: provider-neutral session interface (append-only state) and `toWireSchema` (strips length/number limits for strict tool modes; the server still enforces them).
+- `providers/anthropic-messages.ts`: official `@anthropic-ai/sdk`, Messages API, strict tools with `tool_choice: auto`, `output_config.effort`, top-level prompt caching, server-side refusal fallback (`fallbacks: "default"`) on models that support it. Content blocks are passed back unchanged.
+- `providers/openai-responses.ts`: official `openai` SDK, Responses API, strict function tools, `store: false` (state is resent), encrypted reasoning replayed only when effort is set, `prompt_cache_key` per account.
+- `prompt.ts`: `sales-v1` system prompt (kk/ru/en, tool-grounded facts, qualification, handoff rules, prompt-injection guard), byte-stable for caching. Per-run facts go in a `<crm_context>` note.
+- `run-agent.ts`: the loop. Limits on tool rounds (per account), run time, output tokens, per-run cost and the account's daily budget. A refusal or truncated output → handoff. A retryable first-call failure → fallback provider. Every run is saved to `ai_agent_runs` (usage per round, tool calls, quotes, cost, outcome).
+- `price-guard.ts`: any ₸/тг/тенге/KZT amount in the draft that doesn't equal a price from `get_stock_and_price` (or a whole-quantity multiple) is flagged `unverified_price` on the run.
+- `jobs.ts` + worker task `ai-agent-jobs`: the webhook only enqueues (one job per wamid); the worker claims jobs with per-row conditional updates, re-checks that no human owns the thread and no newer message arrived, runs, and retries errors with backoff.
+- `auto-reply.ts`: one added call before the existing gates queues a draft run. The existing auto-reply then runs exactly as before. With the flag off, the call returns before any database access.
+
+Phase 2 is **draft-only**: no WhatsApp sends and no CRM writes (write tools run in dry-run mode), even for an account set to `live`. Drafts are read from `ai_agent_runs.draft_text`.
+
+**To try it on the pilot account:**
+
+1. Put an Anthropic key in AI settings (`ai_configs`, provider `anthropic`), or set `ai_agent_settings.agent_api_key`. OpenAI also needs `agent_model` set to a model the project serves, and its price in `AI_AGENT_MODEL_PRICES` for budgets.
+2. `update ai_agent_settings set agent_mode = 'draft', agent_effort = 'low', daily_budget_usd = 5 where account_id = '<account>';`
+3. Set `AI_AGENT_ENABLED=true` on **both** the web and worker Railway services.
+
+Optional env: `AI_AGENT_WORKER_CONCURRENCY` (2), `AI_AGENT_REQUEST_TIMEOUT_MS` (60000), `AI_AGENT_RUN_TIMEOUT_MS` (120000), `AI_AGENT_MAX_OUTPUT_TOKENS` (16000 Claude / 4000 OpenAI), `AI_AGENT_MAX_RUN_USD` (0.50), `AI_AGENT_MODEL_PRICES` (JSON, USD per 1M tokens).
+
+Not yet: live sending (Phase 6), a rep-facing drafts view (Phase 5), images and voice (Phase 4), SharapatSKLAD stock (waits on Kairat619/sharapatsklad#40).
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

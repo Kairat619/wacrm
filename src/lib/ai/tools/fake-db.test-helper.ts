@@ -43,6 +43,19 @@ export function fakeDb(respond: (q: FakeQuery) => FakeResponse) {
         q.payload = payload;
         return b;
       },
+      upsert(payload: unknown) {
+        q.op = 'insert';
+        q.payload = payload;
+        return b;
+      },
+      or(expr: string) {
+        q.filters.or = expr;
+        return b;
+      },
+      gte(col: string, val: unknown) {
+        q.filters[`${col}>=`] = val;
+        return b;
+      },
       update(payload: unknown) {
         q.op = 'update';
         q.payload = payload;

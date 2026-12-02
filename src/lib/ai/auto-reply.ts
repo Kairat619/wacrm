@@ -7,6 +7,7 @@ import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
+import { enqueueAgentDraftIfEnabled } from './agent/jobs'
 import {
   engineSendText,
   loadAccountMetaCredentials,
@@ -60,6 +61,17 @@ export async function dispatchInboundToAiReply(
 
   try {
     const db = supabaseAdmin()
+
+    // AI sales agent (draft mode): queue a background run alongside the
+    // existing reply path, which continues unchanged below. With
+    // AI_AGENT_ENABLED off this returns before any database call.
+    await enqueueAgentDraftIfEnabled(db, {
+      accountId,
+      conversationId,
+      contactId,
+      configOwnerUserId,
+      inboundMessageId,
+    })
 
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return

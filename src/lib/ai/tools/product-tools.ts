@@ -1,0 +1,268 @@
+import { searchCatalog } from '@/lib/sharapat/catalog';
+import {
+  StoreNotFoundError,
+  fetchStoreProduct,
+  fetchStoreStock,
+  isProductId,
+  stockIsLive,
+  storeProductUrl,
+} from '@/lib/sharapat/store-live';
+import {
+  toolError,
+  toolOk,
+  type AgentTool,
+  type QuoteRecord,
+  type ToolResult,
+} from './types';
+
+const PRODUCT_ID = {
+  type: 'string',
+  description: 'Product id exactly as returned by search_products.',
+  minLength: 36,
+  maxLength: 36,
+} as const;
+
+const STORE_DOWN =
+  'The product system is not reachable right now. Do not state a price or availability; tell the customer a sales rep will confirm.';
+
+function badProductId(): ToolResult {
+  return toolError(
+    'invalid_input',
+    'product_id must be an id returned by search_products.'
+  );
+}
+
+function notFound(): ToolResult {
+  return toolError(
+    'not_found',
+    'No product with that id. Search again with search_products.'
+  );
+}
+
+export const searchProducts: AgentTool = {
+  name: 'search_products',
+  kind: 'read',
+  description:
+    'Search the store catalog by product name, SKU or keywords (Kazakh, Russian or English). Returns up to 8 candidates with their ids. Does not return prices or stock: call get_stock_and_price before quoting.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description: 'Search text, e.g. "қазан 32" or a SKU.',
+        minLength: 2,
+        maxLength: 80,
+      },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+  async execute(input, ctx) {
+    try {
+      const items = await searchCatalog(String(input.query), ctx.fetchImpl);
+      return toolOk({
+        count: items.length,
+        products: items.map((p) => ({
+          product_id: p.id,
+          sku: p.sku,
+          name: p.name,
+        })),
+      });
+    } catch {
+      return toolError('live_data_unavailable', STORE_DOWN);
+    }
+  },
+};
+
+export const getProductDetails: AgentTool = {
+  name: 'get_product_details',
+  kind: 'read',
+  description:
+    'Confirmed attributes of one product: description, category, unit, variants, specifications. Use only these facts when describing a product. Not for price or stock.',
+  inputSchema: {
+    type: 'object',
+    properties: { product_id: PRODUCT_ID },
+    required: ['product_id'],
+    additionalProperties: false,
+  },
+  async execute(input, ctx) {
+    const id = String(input.product_id);
+    if (!isProductId(id)) return badProductId();
+    try {
+      const p = await fetchStoreProduct(id, ctx.fetchImpl);
+      return toolOk({
+        product_id: p.id,
+        sku: p.sku,
+        name: p.name,
+        unit: p.unit,
+        category: p.category,
+        description: p.shortDescription ?? p.description,
+        highlights: p.highlights,
+        specifications: p.specifications,
+        materials: p.materials,
+        size_info: p.sizeInfo,
+        color_info: p.colorInfo,
+        variants: p.variants.map((v) => ({
+          variant_id: v.id,
+          name: v.name,
+          sku: v.sku,
+        })),
+      });
+    } catch (err) {
+      if (err instanceof StoreNotFoundError) return notFound();
+      return toolError('live_data_unavailable', STORE_DOWN);
+    }
+  },
+};
+
+export const getStockAndPrice: AgentTool = {
+  name: 'get_stock_and_price',
+  kind: 'read',
+  description:
+    'Fetch the current price and stock for one product (and variant) right now. Required before telling the customer any price or availability. Only quote fields this tool marks as quotable.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      product_id: PRODUCT_ID,
+      variant_id: {
+        type: ['string', 'null'],
+        description: 'Variant id from get_product_details, or null.',
+        maxLength: 64,
+      },
+      quantity: {
+        type: ['integer', 'null'],
+        description: 'How many the customer wants, or null if unknown.',
+        minimum: 1,
+        maximum: 10000,
+      },
+    },
+    required: ['product_id', 'variant_id', 'quantity'],
+    additionalProperties: false,
+  },
+  async execute(input, ctx) {
+    const id = String(input.product_id);
+    if (!isProductId(id)) return badProductId();
+    const variantId = (input.variant_id as string | null) ?? null;
+    const quantity = (input.quantity as number | null) ?? null;
+
+    let product;
+    let stock;
+    try {
+      [product, stock] = await Promise.all([
+        fetchStoreProduct(id, ctx.fetchImpl),
+        fetchStoreStock(id, ctx.fetchImpl),
+      ]);
+    } catch (err) {
+      if (err instanceof StoreNotFoundError) return notFound();
+      return toolError('live_data_unavailable', STORE_DOWN);
+    }
+
+    let price = product.price;
+    let sku = product.sku;
+    let inStock = stock.inStock;
+    let available = stock.availableQuantity;
+    if (variantId) {
+      const variant = product.variants.find((v) => v.id === variantId);
+      if (!variant) {
+        return toolError(
+          'not_found',
+          'That variant does not belong to this product. Use a variant_id from get_product_details.'
+        );
+      }
+      price = variant.price ?? price;
+      sku = variant.sku || sku;
+      // Per-variant stock only when the store reports it; otherwise the
+      // product-level figure is not safe to attribute to one variant.
+      inStock = variant.inStock;
+      available = variant.availableQuantity;
+    }
+
+    const live = stockIsLive();
+    const asOf = ctx.now().toISOString();
+    const quote: QuoteRecord = {
+      productId: id,
+      variantId,
+      sku,
+      price,
+      currency: product.currency,
+      inStock,
+      availableQuantity: available,
+      stockQuotable: live && inStock !== null,
+      asOf,
+      source: 'store-bff',
+    };
+    ctx.state.quotes.push(quote);
+
+    const data: Record<string, unknown> = {
+      product_id: id,
+      variant_id: variantId,
+      sku,
+      name: product.name,
+      unit: product.unit,
+      price,
+      currency: product.currency,
+      price_quotable: price !== null,
+      stock_quotable: quote.stockQuotable,
+      as_of: asOf,
+    };
+    if (price === null) {
+      data.price_note =
+        'No price is set for this item. Do not state a price; a rep will confirm.';
+    }
+    if (quote.stockQuotable) {
+      data.in_stock = inStock;
+      data.available_quantity = available;
+      if (quantity !== null && available !== null) {
+        data.enough_for_quantity = available >= quantity;
+      }
+    } else {
+      data.stock_note =
+        'Availability is not confirmed live. Do not say whether it is in stock or how many are left; say a sales rep will confirm availability.';
+    }
+    return toolOk(data);
+  },
+};
+
+export const getStoreLink: AgentTool = {
+  name: 'get_store_link',
+  kind: 'read',
+  description:
+    'The verified public store page for a product. Never write a store URL yourself; only send links returned here.',
+  inputSchema: {
+    type: 'object',
+    properties: { product_id: PRODUCT_ID },
+    required: ['product_id'],
+    additionalProperties: false,
+  },
+  async execute(input, ctx) {
+    const id = String(input.product_id);
+    if (!isProductId(id)) return badProductId();
+    if (!process.env.SHARAPAT_STORE_PRODUCT_URL) {
+      return toolError(
+        'not_configured',
+        'Store links are not available. Do not send a link.'
+      );
+    }
+    try {
+      const p = await fetchStoreProduct(id, ctx.fetchImpl);
+      const url = storeProductUrl(p.slug);
+      if (!url) {
+        return toolError(
+          'not_configured',
+          'This product has no store page link. Do not send a link.'
+        );
+      }
+      return toolOk({ product_id: id, url });
+    } catch (err) {
+      if (err instanceof StoreNotFoundError) return notFound();
+      return toolError('live_data_unavailable', STORE_DOWN);
+    }
+  },
+};
+
+export const PRODUCT_TOOLS: readonly AgentTool[] = [
+  searchProducts,
+  getProductDetails,
+  getStockAndPrice,
+  getStoreLink,
+];

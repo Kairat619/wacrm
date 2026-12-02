@@ -22,6 +22,13 @@ const tablesWithoutDomainData = new Set([
   // a figure copied from Meta, not data the account would lose.
   "whatsapp_billing_daily",
   "whatsapp_invoices",
+  // AI sales agent (migrations 067–069). Jobs, runs and follow-ups all
+  // reference a conversation, which the function already checks. Agent
+  // settings only take effect next to an ai_configs row, which it checks too.
+  "ai_agent_settings",
+  "ai_agent_jobs",
+  "ai_agent_runs",
+  "ai_followups",
 ]);
 
 function accountScopedTables(): Set<string> {

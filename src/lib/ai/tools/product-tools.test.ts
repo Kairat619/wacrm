@@ -1,0 +1,291 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetCatalogCacheForTests } from '@/lib/sharapat/catalog';
+import { fakeDb } from './fake-db.test-helper';
+import {
+  getProductDetails,
+  getStockAndPrice,
+  getStoreLink,
+  searchProducts,
+} from './product-tools';
+import { newRunState, type ToolContext } from './types';
+
+const PID = '8010f633-a75d-4bc9-9581-d07e5382c4c1';
+const VID = 'v-1';
+
+const product = (over: Record<string, unknown> = {}) => ({
+  id: PID,
+  sku: 'CL32F2LB',
+  name: 'Қазан',
+  slug: 'cl32f2lb',
+  unit: 'pcs',
+  price: 45000,
+  currency: 'KZT',
+  category: { name: 'Қазан' },
+  variants: [],
+  available_quantity: 3,
+  in_stock: true,
+  ...over,
+});
+
+type Route = (url: string) => { status: number; body?: unknown } | 'throw';
+
+function fetchFrom(route: Route) {
+  return vi.fn(async (input: string | URL | Request) => {
+    const r = route(String(input));
+    if (r === 'throw') throw new TypeError('fetch failed');
+    return new Response(JSON.stringify(r.body ?? {}), { status: r.status });
+  }) as unknown as typeof fetch;
+}
+
+function ctx(fetchImpl: typeof fetch): ToolContext {
+  return {
+    db: fakeDb(() => ({})).db,
+    accountId: 'acc',
+    conversationId: 'conv',
+    contactId: 'contact',
+    configOwnerUserId: 'owner',
+    settings: {
+      leadsPipelineId: null,
+      leadsStageId: null,
+      allowedStageIds: [],
+      assignmentPolicy: 'queue',
+    },
+    handoffAgentId: null,
+    allowWrites: false,
+    now: () => new Date('2026-12-02T10:00:00Z'),
+    fetchImpl,
+    state: newRunState(),
+  };
+}
+
+const okRoutes: Route = (url) => {
+  if (url.includes('/products?q='))
+    return { status: 200, body: { items: [product()] } };
+  if (url.endsWith('/stock')) {
+    return {
+      status: 200,
+      body: { product_id: PID, available_quantity: 3, in_stock: true },
+    };
+  }
+  if (url.endsWith(`/products/${PID}`)) return { status: 200, body: product() };
+  return { status: 404 };
+};
+
+beforeEach(() => {
+  __resetCatalogCacheForTests();
+  delete process.env.SHARAPAT_STOCK_IS_LIVE;
+  delete process.env.SHARAPAT_STORE_PRODUCT_URL;
+  delete process.env.SHARAPAT_CATALOG_URL;
+});
+
+afterEach(() => {
+  delete process.env.SHARAPAT_STOCK_IS_LIVE;
+  delete process.env.SHARAPAT_STORE_PRODUCT_URL;
+});
+
+describe('search_products', () => {
+  it('returns ids, SKUs and names but never price or stock', async () => {
+    const r = await searchProducts.execute(
+      { query: 'қазан' },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(r).toEqual({
+      ok: true,
+      data: {
+        count: 1,
+        products: [{ product_id: PID, sku: 'CL32F2LB', name: 'Қазан' }],
+      },
+    });
+  });
+
+  it('reports the store as unavailable when it is down', async () => {
+    const r = await searchProducts.execute(
+      { query: 'қазан' },
+      ctx(fetchFrom(() => 'throw'))
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.code).toBe('live_data_unavailable');
+  });
+});
+
+describe('get_stock_and_price', () => {
+  const input = { product_id: PID, variant_id: null, quantity: 2 };
+
+  it('quotes price but withholds stock until stock is confirmed live', async () => {
+    const c = ctx(fetchFrom(okRoutes));
+    const r = await getStockAndPrice.execute(input, c);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data).toMatchObject({
+      price: 45000,
+      currency: 'KZT',
+      price_quotable: true,
+      stock_quotable: false,
+      as_of: '2026-12-02T10:00:00.000Z',
+    });
+    expect(r.data).not.toHaveProperty('in_stock');
+    expect(r.data).not.toHaveProperty('available_quantity');
+    expect(r.data.stock_note).toMatch(/not confirmed live/);
+    expect(c.state.quotes).toHaveLength(1);
+    expect(c.state.quotes[0]).toMatchObject({
+      sku: 'CL32F2LB',
+      stockQuotable: false,
+    });
+  });
+
+  it('includes stock and quantity check when SHARAPAT_STOCK_IS_LIVE=true', async () => {
+    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+    const r = await getStockAndPrice.execute(
+      { ...input, quantity: 5 },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(r.ok && r.data).toMatchObject({
+      stock_quotable: true,
+      in_stock: true,
+      available_quantity: 3,
+      enough_for_quantity: false,
+    });
+  });
+
+  it('reports zero stock as out of stock when live', async () => {
+    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+    const zero: Route = (url) =>
+      url.endsWith('/stock')
+        ? {
+            status: 200,
+            body: { product_id: PID, available_quantity: 0, in_stock: false },
+          }
+        : okRoutes(url);
+    const r = await getStockAndPrice.execute(input, ctx(fetchFrom(zero)));
+    expect(r.ok && r.data).toMatchObject({
+      in_stock: false,
+      available_quantity: 0,
+    });
+  });
+
+  it('never marks a missing price as quotable', async () => {
+    const noPrice: Route = (url) =>
+      url.endsWith(`/products/${PID}`)
+        ? { status: 200, body: product({ price: null }) }
+        : okRoutes(url);
+    const r = await getStockAndPrice.execute(input, ctx(fetchFrom(noPrice)));
+    expect(r.ok && r.data).toMatchObject({
+      price: null,
+      price_quotable: false,
+    });
+  });
+
+  it('returns not_found for an unknown product and invalid_input for a bad id', async () => {
+    const missing = await getStockAndPrice.execute(
+      input,
+      ctx(fetchFrom(() => ({ status: 404 })))
+    );
+    expect(!missing.ok && missing.error.code).toBe('not_found');
+    const bad = await getStockAndPrice.execute(
+      { ...input, product_id: 'not-a-uuid' },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(!bad.ok && bad.error.code).toBe('invalid_input');
+  });
+
+  it('refuses to quote when the store fails, and records no quote', async () => {
+    const c = ctx(
+      fetchFrom((url) =>
+        url.endsWith('/stock') ? { status: 503 } : okRoutes(url)
+      )
+    );
+    const r = await getStockAndPrice.execute(input, c);
+    expect(!r.ok && r.error.code).toBe('live_data_unavailable');
+    expect(c.state.quotes).toHaveLength(0);
+  });
+
+  it('uses variant price and variant stock, and rejects unknown variants', async () => {
+    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+    const withVariant: Route = (url) =>
+      url.endsWith(`/products/${PID}`)
+        ? {
+            status: 200,
+            body: product({
+              variants: [
+                {
+                  id: VID,
+                  name: '40 л',
+                  sku: 'CL40',
+                  price: 52000,
+                  available_quantity: 1,
+                  in_stock: true,
+                },
+              ],
+            }),
+          }
+        : okRoutes(url);
+    const r = await getStockAndPrice.execute(
+      { ...input, variant_id: VID },
+      ctx(fetchFrom(withVariant))
+    );
+    expect(r.ok && r.data).toMatchObject({
+      sku: 'CL40',
+      price: 52000,
+      available_quantity: 1,
+    });
+
+    const unknown = await getStockAndPrice.execute(
+      { ...input, variant_id: 'nope' },
+      ctx(fetchFrom(withVariant))
+    );
+    expect(!unknown.ok && unknown.error.code).toBe('not_found');
+  });
+
+  it('does not attribute product-level stock to a variant without its own count', async () => {
+    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+    const bare: Route = (url) =>
+      url.endsWith(`/products/${PID}`)
+        ? {
+            status: 200,
+            body: product({ variants: [{ id: VID, name: 'red' }] }),
+          }
+        : okRoutes(url);
+    const r = await getStockAndPrice.execute(
+      { ...input, variant_id: VID },
+      ctx(fetchFrom(bare))
+    );
+    expect(r.ok && r.data).toMatchObject({ stock_quotable: false });
+  });
+});
+
+describe('get_product_details', () => {
+  it('returns attributes without price or stock', async () => {
+    const r = await getProductDetails.execute(
+      { product_id: PID },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data).toMatchObject({
+      sku: 'CL32F2LB',
+      category: 'Қазан',
+      variants: [],
+    });
+    expect(r.data).not.toHaveProperty('price');
+  });
+});
+
+describe('get_store_link', () => {
+  it('refuses when no store URL template is configured', async () => {
+    const r = await getStoreLink.execute(
+      { product_id: PID },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(!r.ok && r.error.code).toBe('not_configured');
+  });
+
+  it('builds the link from the product slug', async () => {
+    process.env.SHARAPAT_STORE_PRODUCT_URL =
+      'https://shop.example.kz/product/{slug}';
+    const r = await getStoreLink.execute(
+      { product_id: PID },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(r.ok && r.data.url).toBe('https://shop.example.kz/product/cl32f2lb');
+  });
+});

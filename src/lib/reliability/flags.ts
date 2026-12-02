@@ -22,3 +22,22 @@ export function mediaJobsEnabled(): boolean {
 export function outboundPersistFirstEnabled(): boolean {
   return flag('OUTBOUND_PERSIST_FIRST');
 }
+
+/**
+ * Global kill switch for the AI sales agent (tool-calling path). Needs
+ * migrations 067–069. Off: the agent never runs and the existing one-shot
+ * auto-reply behaves exactly as before. Per-account `agent_mode` applies on
+ * top of this.
+ */
+export function aiAgentEnabled(): boolean {
+  return flag('AI_AGENT_ENABLED');
+}
+
+/**
+ * Kill switch for the AI agent *sending* to customers (Phase 6). Off: live
+ * accounts fall back to drafts and the one-shot auto-reply keeps replying;
+ * the inbox and CRM work as usual. Needs migration 073 and AI_AGENT_ENABLED.
+ */
+export function aiAgentSendEnabled(): boolean {
+  return flag('AI_AGENT_ENABLED') && flag('AI_AGENT_SEND_ENABLED');
+}

@@ -7,6 +7,7 @@ import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
+import { enqueueAgentDraftIfEnabled } from './agent/jobs'
 import {
   engineSendText,
   loadAccountMetaCredentials,
@@ -60,6 +61,20 @@ export async function dispatchInboundToAiReply(
 
   try {
     const db = supabaseAdmin()
+
+    // AI sales agent: queue a background run. In draft mode the existing
+    // reply path continues unchanged below. When the agent will answer
+    // this chat live (Phase 6 rollout), the one-shot reply stands down so
+    // the customer gets one AI reply, not two. With AI_AGENT_ENABLED off
+    // this returns 'none' before any database call.
+    const agent = await enqueueAgentDraftIfEnabled(db, {
+      accountId,
+      conversationId,
+      contactId,
+      configOwnerUserId,
+      inboundMessageId,
+    })
+    if (agent === 'live') return
 
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return

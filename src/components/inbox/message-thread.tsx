@@ -52,6 +52,7 @@ import {
 import { deleteAccountMedia } from "@/lib/storage/upload-media";
 import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
+import { AgentDraftCard } from "./agent-draft-card";
 import { buildReplyPreview } from "./reply-quote";
 import {
   renderTemplateBody,
@@ -280,6 +281,17 @@ export function MessageThread({
     }, 700);
   }, [isRefreshing, onRefresh]);
   const [replyTo, setReplyTo] = useState<ReplyDraft | null>(null);
+  // "Use draft" on the AI agent card → composer text (once per nonce).
+  const [agentDraftInsert, setAgentDraftInsert] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
+  const lastCustomerMessageAt = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].sender_type === "customer") return messages[i].created_at;
+    }
+    return null;
+  }, [messages]);
   // Which attachment the media viewer is showing. Lives here rather than in
   // the bubble so the viewer can page through every image/video in the
   // thread (issue #373). Paired with the conversation it belongs to and read
@@ -1497,6 +1509,14 @@ export function MessageThread({
         }}
       />
 
+      {/* AI sales agent draft (pilot): read, use, rate. Never sends.
+          Renders nothing while the agent is off for the account. */}
+      <AgentDraftCard
+        conversationId={conversation.id}
+        lastCustomerMessageAt={lastCustomerMessageAt}
+        onUseDraft={(text) => setAgentDraftInsert({ text, nonce: Date.now() })}
+      />
+
       {/* Composer */}
       <MessageComposer
         conversationId={conversation.id}
@@ -1513,6 +1533,7 @@ export function MessageThread({
         }}
         recentMessages={messages}
         costNudges={costNudges}
+        insertDraft={agentDraftInsert}
       />
 
       <TemplatePicker

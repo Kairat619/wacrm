@@ -13,7 +13,9 @@ import {
   type MediaStorage,
 } from '@/lib/media-jobs/r2-storage';
 import { logEvent } from '@/lib/observability/log';
+import { claimAgentJobs, processAgentJob } from '@/lib/ai/agent/jobs';
 import {
+  aiAgentEnabled,
   durableWebhookIntakeEnabled,
   mediaJobsEnabled,
   outboundPersistFirstEnabled,
@@ -21,7 +23,10 @@ import {
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { getMediaUrl } from '@/lib/whatsapp/meta-api';
 import { runOutboundRetries } from '@/lib/whatsapp/outbound-retry';
-import { pruneWebhookEvents, recoverWebhookEvents } from '@/lib/whatsapp/webhook-events';
+import {
+  pruneWebhookEvents,
+  recoverWebhookEvents,
+} from '@/lib/whatsapp/webhook-events';
 import { startWorker, type RecurringTask } from './run';
 import { mediaSettingsProblem } from './settings';
 
@@ -53,7 +58,8 @@ async function loadAccessToken(accountId: string): Promise<string | null> {
     .select('access_token')
     .eq('account_id', accountId)
     .maybeSingle();
-  if (error) throw new Error(`loading WhatsApp config failed: ${error.message}`);
+  if (error)
+    throw new Error(`loading WhatsApp config failed: ${error.message}`);
   if (!data?.access_token) return null;
   try {
     return decrypt(data.access_token);
@@ -126,6 +132,45 @@ function mediaTask(storage: MediaStorage): RecurringTask {
   };
 }
 
+/** Agent runs in progress at once (each is a few LLM calls). */
+const AGENT_CONCURRENCY = positiveInt(
+  process.env.AI_AGENT_WORKER_CONCURRENCY,
+  2
+);
+const agentInFlight = new Set<Promise<unknown>>();
+
+function agentTask(): RecurringTask {
+  const db = supabaseAdmin();
+  return {
+    name: 'ai-agent-jobs',
+    intervalMs: 3_000,
+    async run() {
+      const free = AGENT_CONCURRENCY - agentInFlight.size;
+      if (free <= 0) return;
+      const jobs = await claimAgentJobs(db, WORKER_ID, free);
+      for (const job of jobs) {
+        const execution = processAgentJob(db, job)
+          .then((outcome) => {
+            logEvent('info', 'ai_agent.job_done', {
+              job_id: job.id,
+              outcome:
+                outcome.kind === 'ran' ? outcome.result.outcome : 'skipped',
+              detail:
+                outcome.kind === 'ran' ? outcome.result.detail : outcome.reason,
+            });
+          })
+          .catch((error) => {
+            // Only a database failure while recording gets here; the lease
+            // expires and the job is picked up again.
+            logEvent('error', 'ai_agent.job_failed', { job_id: job.id, error });
+          })
+          .finally(() => agentInFlight.delete(execution));
+        agentInFlight.add(execution);
+      }
+    },
+  };
+}
+
 /** Clears files left behind when a job ended in a crash. */
 async function cleanStageDir(now: number = Date.now()): Promise<void> {
   for (const name of await readdir(STAGE_DIR)) {
@@ -142,8 +187,16 @@ async function main(): Promise<void> {
 
   if (durableWebhookIntakeEnabled()) {
     tasks.push(
-      { name: 'webhook-recovery', intervalMs: 30_000, run: () => recoverWebhookEvents(db, 20) },
-      { name: 'webhook-prune', intervalMs: 3_600_000, run: () => pruneWebhookEvents(db) }
+      {
+        name: 'webhook-recovery',
+        intervalMs: 30_000,
+        run: () => recoverWebhookEvents(db, 20),
+      },
+      {
+        name: 'webhook-prune',
+        intervalMs: 3_600_000,
+        run: () => pruneWebhookEvents(db),
+      }
     );
   }
   if (mediaJobsEnabled()) {
@@ -155,6 +208,9 @@ async function main(): Promise<void> {
         run: () => cleanStageDir(),
       });
     }
+  }
+  if (aiAgentEnabled()) {
+    tasks.push(agentTask());
   }
   if (outboundPersistFirstEnabled()) {
     tasks.push({
@@ -170,7 +226,9 @@ async function main(): Promise<void> {
     media_concurrency: MEDIA_CONCURRENCY,
   });
   if (tasks.length === 0) {
-    logEvent('warn', 'worker.idle', { reason: 'no reliability flags are enabled' });
+    logEvent('warn', 'worker.idle', {
+      reason: 'no reliability flags are enabled',
+    });
   }
 
   const worker = startWorker(tasks);
@@ -183,8 +241,10 @@ async function main(): Promise<void> {
     await worker.stop(SHUTDOWN_GRACE_MS);
     // Anything still going past the limit is recovered through its lease.
     await Promise.race([
-      Promise.allSettled([...mediaInFlight]),
-      new Promise((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now()))),
+      Promise.allSettled([...mediaInFlight, ...agentInFlight]),
+      new Promise((resolve) =>
+        setTimeout(resolve, Math.max(0, deadline - Date.now()))
+      ),
     ]);
     logEvent('info', 'worker.stopped', { signal });
     process.exit(0);

@@ -48,3 +48,6 @@ next-env.d.ts
 
 # supabase
 supabase/.temp/
+
+# AI agent evaluation data (contains customer messages)
+/eval-data

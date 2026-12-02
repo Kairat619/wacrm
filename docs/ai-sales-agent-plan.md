@@ -343,7 +343,7 @@ Automatic scores cover what code can check reliably (completion, grounded prices
 
 Built. **Nothing is sent** until all four switches are on: `AI_AGENT_ENABLED`, `AI_AGENT_SEND_ENABLED`, `agent_mode = 'live'`, and `live_percent > 0` (default 0). **Do not turn sending on before the Phase 5 gates pass** (plan §14: 100% grounded prices, correct ownership and handoff). No evaluation has been run yet.
 
-- **Migration 073** (`073_ai_agent_live_rollout.sql`, **not applied yet**): `ai_agent_settings.live_percent` (0–100, stable per conversation), `live_schedule` (`after_hours` default, or `always`), `business_hours_start/end` (Almaty local hours, default 9–19); `ai_agent_runs.sent_at`, `sent_message_id`, `send_blocked_reason`.
+- **Migration 073** (`073_ai_agent_live_rollout.sql`, **applied to production on 2 Dec 2026**; the pilot account is `off`, 0%, after hours): `ai_agent_settings.live_percent` (0–100, stable per conversation), `live_schedule` (`after_hours` default, or `always`), `business_hours_start/end` (Almaty local hours, default 9–19); `ai_agent_runs.sent_at`, `sent_message_id`, `send_blocked_reason`.
 - **Kill switch:** `AI_AGENT_SEND_ENABLED` (web + worker). Turning it off stops all AI sends at once; drafts, the inbox and the CRM keep working, and the one-shot auto-reply resumes for those chats.
 - **Rollout** (`agent/rollout.ts`): a chat gets live replies only if the account is `live`, the send switch is on, its stable bucket (hash of the conversation id) is under `live_percent`, and, for `after_hours`, it is outside business hours. Everything else stays a draft.
 - **One AI reply per message:** for a live chat the webhook path returns before the one-shot auto-reply, so the old bot and the agent never both answer.
@@ -357,7 +357,7 @@ Not in Phase 6: product cards (sending product photos needs a verified public im
 
 ### Rollout runbook
 
-1. **Preconditions:** #19 merged; 073 applied; the Phase 5 pilot ran for 1–2 weeks with the eval report's price gate at 100% and reps rating drafts mostly good; the stock source decided (until then the agent never states availability).
+1. **Preconditions:** #19 merged; the Phase 5 pilot ran for 1–2 weeks with the eval report's price gate at 100% and reps rating drafts mostly good; the stock source decided (until then the agent never states availability).
 2. **Start small, after hours:** `update ai_agent_settings set agent_mode = 'live', live_schedule = 'after_hours', live_percent = 10 where account_id = '<account>';` then set `AI_AGENT_SEND_ENABLED=true` on web and worker.
 3. **Watch daily:** `/api/ai/agent/stats?days=7`, the held-back reasons, rep ratings, and a sample of sent replies in the inbox.
 4. **Expand only when `expansion.ok` is true and a person agrees:** 10% → 25% → 50% → 100% after hours, then consider `live_schedule = 'always'`.

@@ -322,6 +322,23 @@ Deviations from §6–§9:
 
 **Migration 071 was applied to production on 2 Dec 2026.** Before enabling: make sure the account has an OpenAI key if voice notes matter; confirm the transcription model.
 
+## 12e. Phase 5 status (2 Dec 2026): draft pilot and evaluation tooling
+
+Built (nothing runs until the flag is on; no model has been called yet):
+
+- **Migration 072** (`072_ai_agent_run_reviews.sql`, **not applied yet**): review columns on `ai_agent_runs` (`review_rating` ±1, `review_note`, `reviewed_by`, `reviewed_at`, `used_draft`), eval tags (`eval_set`, `eval_case_id`, `eval_scores`), and run reading widened from admins to all account members so agents see drafts.
+- **Inbox draft card** (`components/inbox/agent-draft-card.tsx`, kk/ru/en strings): under the AI banner it shows the agent's latest draft for the chat, a warning when the draft has a ₸ amount the price check didn't return or the run stopped early, the prices the agent checked, and **Use draft** (fills the composer; the rep edits and sends), 👍/👎 and an optional note. It refreshes when a customer message arrives and polls briefly while the worker drafts. It renders nothing while the agent is off.
+- **Routes:** `GET /api/ai/agent/conversations/:id/draft` (agent+, RLS-scoped, excludes eval runs) and `POST /api/ai/agent/runs/:id/review` (agent+, same-account check, writes only the review columns).
+- **Evaluation CLI** (`npm run agent-eval -- …`, code in `src/lib/ai/agent/eval/`):
+  - `dataset --account <uuid> [--days 60] [--limit 200]`: one case per conversation, cut at the last customer message a human rep answered (that reply is kept as the reference). Photos, voice notes and kk/ru/en/mixed cases are represented on purpose.
+  - `run --targets anthropic:claude-opus-5-5@low,anthropic:claude-sonnet-5-5@low,openai:<model> [--dry-run]`: replays each case at its cutoff in `eval` mode (CRM tools dry-run, nothing sent), saves each run tagged with the set and case id, and prints a cost estimate first. Dry-run estimate for 200 cases: about $17.50 (Opus 5.5), $8.80 (Sonnet 5.5), $0.50 (Haiku 5.5). OpenAI needs `AI_AGENT_MODEL_PRICES`.
+  - `report`: per model: completed, has draft, handoff rate, **prices grounded** (plan §14 gate: must be 100%), language fits, median/p90 latency, cost. Then a side-by-side of the rep's reply and each model's draft for review by people.
+  - Files go to `eval-data/` (git-ignored: they contain customer messages). Needs `.env.local` Supabase service credentials and `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`.
+
+Automatic scores cover what code can check reliably (completion, grounded prices, language, latency, cost). Whether a draft is a *good* sales reply is judged by reps (inbox 👍/👎) and by reading the side-by-side report; an LLM judge can be added if manual review doesn't scale.
+
+**To run the pilot:** apply 072 → merge #19 → add a Claude key in AI settings → `agent_mode = 'draft'` + a daily budget → `AI_AGENT_ENABLED=true` on web and worker. Then run the eval (dry run first) and let reps rate drafts for a week or two.
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

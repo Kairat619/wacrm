@@ -58,6 +58,11 @@ export interface RunAgentInput {
    * already wrote, so a retry can never duplicate a lead, note or task.
    */
   writesBlocked?: boolean;
+  /** Evaluation: replay the conversation as it was at this ISO time. */
+  historyUntil?: string;
+  /** Evaluation: tags saved on the run (migration 072). */
+  evalSet?: string;
+  evalCaseId?: string;
 }
 
 /**
@@ -257,19 +262,26 @@ export async function runAgent(
     }
 
     const openAiKey = openAiKeyFor(input.settings, input.aiConfig);
-    const history = await buildAgentHistory(input.db, input.conversationId, {
-      accountId: input.accountId,
-      loadMedia: deps.loadMedia ?? createMediaLoader(input.db, input.accountId),
-      transcribe:
-        deps.transcribe !== undefined
-          ? deps.transcribe
-          : openAiKey
-            ? createOpenAiTranscriber({
-                apiKey: openAiKey,
-                timeoutMs: limits.requestTimeoutMs,
-              })
-            : null,
-    });
+    const history = await buildAgentHistory(
+      input.db,
+      input.conversationId,
+      {
+        accountId: input.accountId,
+        loadMedia:
+          deps.loadMedia ?? createMediaLoader(input.db, input.accountId),
+        transcribe:
+          deps.transcribe !== undefined
+            ? deps.transcribe
+            : openAiKey
+              ? createOpenAiTranscriber({
+                  apiKey: openAiKey,
+                  timeoutMs: limits.requestTimeoutMs,
+                })
+              : null,
+      },
+      undefined,
+      input.historyUntil
+    );
     if (history.length === 0)
       return await finish('skipped', 'no messages', null);
 
@@ -446,6 +458,10 @@ export async function runAgent(
           quotes: runState.quotes,
           cost_usd: result.costUsd,
           latency_ms: result.latencyMs,
+          // Only on eval runs, so live/draft inserts work without 072.
+          ...(inp.evalSet
+            ? { eval_set: inp.evalSet, eval_case_id: inp.evalCaseId ?? null }
+            : {}),
         })
         .select('id')
         .single();

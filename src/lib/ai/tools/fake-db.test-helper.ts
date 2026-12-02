@@ -56,6 +56,14 @@ export function fakeDb(respond: (q: FakeQuery) => FakeResponse) {
         q.filters[`${col}>`] = val;
         return b;
       },
+      lte(col: string, val: unknown) {
+        q.filters[`${col}<=`] = val;
+        return b;
+      },
+      neq(col: string, val: unknown) {
+        q.filters[`${col}!=`] = val;
+        return b;
+      },
       gte(col: string, val: unknown) {
         q.filters[`${col}>=`] = val;
         return b;

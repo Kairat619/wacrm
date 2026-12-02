@@ -149,6 +149,11 @@ interface MessageComposerProps {
   recentMessages?: readonly NudgeMessage[];
   /** Show cost nudges (per-user beta `cost-nudges`). Never blocks a send. */
   costNudges?: boolean;
+  /**
+   * Text to place in the composer (the AI agent's draft, Phase 5). A new
+   * `nonce` replaces the composer text once; nothing is sent.
+   */
+  insertDraft?: { text: string; nonce: number } | null;
 }
 
 function formatDuration(seconds: number): string {
@@ -169,6 +174,7 @@ export function MessageComposer({
   placeholderValues,
   recentMessages,
   costNudges = false,
+  insertDraft = null,
 }: MessageComposerProps) {
   const t = useTranslations('inbox.composer');
   const tGate = useTranslations("GatedButton");
@@ -286,6 +292,23 @@ export function MessageComposer({
     // Max 4 lines (~96px)
     el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
   }, []);
+
+  // AI agent draft handed in from the thread ("Use draft"): fill the
+  // composer once per nonce, for the rep to edit and send themselves.
+  const insertedNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!insertDraft || insertedNonce.current === insertDraft.nonce) return;
+    insertedNonce.current = insertDraft.nonce;
+    setText(insertDraft.text);
+    requestAnimationFrame(() => {
+      adjustHeight();
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, [insertDraft, adjustHeight]);
 
   // Duplicate nudge: the first press on a repeated text shows a notice;
   // a second press (or "Send anyway") sends it.

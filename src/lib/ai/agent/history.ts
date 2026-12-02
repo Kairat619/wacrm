@@ -121,12 +121,16 @@ export async function buildAgentHistory(
   db: SupabaseClient,
   conversationId: string,
   deps: HistoryDeps,
-  limit: number = aiContextMessageLimit()
+  limit: number = aiContextMessageLimit(),
+  /** Evaluation: only messages at or before this ISO time. */
+  until?: string
 ): Promise<AgentHistoryMessage[]> {
-  const { data, error } = await db
+  let query = db
     .from('messages')
     .select('id, sender_type, content_type, content_text, media_id, media_type')
-    .eq('conversation_id', conversationId)
+    .eq('conversation_id', conversationId);
+  if (until) query = query.lte('created_at', until);
+  const { data, error } = await query
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) throw error;

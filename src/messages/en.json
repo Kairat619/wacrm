@@ -1771,7 +1771,26 @@
     },
     "filterWaiting": "Waiting for reply",
     "filterUnassigned": "Unassigned",
-    "filterExpiring": "Reply window closing"
+    "filterExpiring": "Reply window closing",
+    "agentDraft": {
+      "title": "AI draft (not sent)",
+      "handoff": "Handed off",
+      "model": "{model}",
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "unverifiedPrice": "Check prices: {amounts} ₸ in this draft did not come from the price check.",
+      "error": "The AI run failed; this draft may be incomplete.",
+      "limit": "The AI stopped at a limit; this draft may be incomplete.",
+      "noDraftText": "No reply text in this run.",
+      "checkedPrices": "Prices checked:",
+      "useDraft": "Use draft",
+      "good": "Good draft",
+      "bad": "Bad draft",
+      "notePlaceholder": "What was wrong? (optional)",
+      "saveNote": "Save",
+      "thanks": "Thanks, review saved.",
+      "reviewFailed": "Couldn’t save the review."
+    }
   },
   "broadcasts": {
     "title": "Broadcasts",

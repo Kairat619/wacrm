@@ -47,6 +47,23 @@ export interface RunAgentInput {
   jobId?: string | null;
   /** Persist the run to ai_agent_runs (default true). */
   persist?: boolean;
+  /**
+   * Force dry-run CRM tools, e.g. for a retried job whose earlier attempt
+   * already wrote, so a retry can never duplicate a lead, note or task.
+   */
+  writesBlocked?: boolean;
+}
+
+/**
+ * Whether CRM write tools really write in this run. `eval` never does;
+ * `draft` does only when the account enabled CRM writes (Phase 3);
+ * `live` always does. Customer sending is separate and not built yet.
+ */
+export function crmWritesAllowed(
+  input: Pick<RunAgentInput, 'mode' | 'settings' | 'writesBlocked'>
+): boolean {
+  if (input.writesBlocked || input.mode === 'eval') return false;
+  return input.mode === 'live' || input.settings.crmWritesEnabled;
 }
 
 export type ProviderFactory = (
@@ -254,8 +271,7 @@ export async function runAgent(
       configOwnerUserId: input.configOwnerUserId,
       settings: input.settings,
       handoffAgentId: input.aiConfig.handoffAgentId,
-      // Phase 2: CRM writes only outside draft/eval. Live sending is Phase 6.
-      allowWrites: input.mode === 'live',
+      allowWrites: crmWritesAllowed(input),
       now,
       fetchImpl: deps.fetchImpl ?? fetch,
       state,

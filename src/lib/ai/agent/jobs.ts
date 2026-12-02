@@ -1,5 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadAiConfig } from '@/lib/ai/config';
+import { cancelPendingFollowups } from '@/lib/ai/tools/crm-tools';
+import { AGENT_TOOLS } from '@/lib/ai/tools/registry';
 import { runAgent, type RunAgentDeps, type RunAgentResult } from './run-agent';
 import { loadAgentSettings } from './settings';
 
@@ -67,6 +69,12 @@ export async function enqueueAgentDraftIfEnabled(
     if (!args.inboundMessageId) return false;
     const settings = await loadAgentSettings(db, args.accountId);
     if (!settings) return false;
+    // The customer replied: any follow-up the agent scheduled is moot.
+    await cancelPendingFollowups(db, {
+      accountId: args.accountId,
+      conversationId: args.conversationId,
+      reason: 'customer_replied',
+    });
     const { data: conv } = await db
       .from('conversations')
       .select('assigned_agent_id, ai_autoreply_disabled')
@@ -92,6 +100,10 @@ export async function enqueueAgentDraftIfEnabled(
  * Claim up to `limit` runnable jobs. Each claim is a conditional UPDATE on
  * one row (status and lease re-checked in the WHERE), so two workers can
  * never both take the same job, without needing a database function.
+ *
+ * Jobs for one conversation run one at a time: a conversation that already
+ * has a running job (live lease) is skipped, and a batch takes at most one
+ * job per conversation. That keeps two runs from both creating a lead.
  */
 export async function claimAgentJobs(
   db: SupabaseClient,
@@ -104,17 +116,35 @@ export async function claimAgentJobs(
   const runnable = `and(status.in.(pending,retrying),next_attempt_at.lte.${nowIso}),and(status.eq.running,locked_until.lt.${nowIso})`;
   const { data: candidates, error } = await db
     .from('ai_agent_jobs')
-    .select('id')
+    .select('id, conversation_id')
     .or(runnable)
     .order('next_attempt_at', { ascending: true })
-    .limit(limit);
+    .limit(limit * 4);
   if (error) throw new Error(`listing agent jobs failed: ${error.message}`);
+  const rows = (candidates ?? []) as { id: string; conversation_id: string }[];
+  if (rows.length === 0) return [];
+
+  const { data: running, error: runErr } = await db
+    .from('ai_agent_jobs')
+    .select('conversation_id')
+    .eq('status', 'running')
+    .gt('locked_until', nowIso)
+    .in('conversation_id', [...new Set(rows.map((r) => r.conversation_id))]);
+  if (runErr)
+    throw new Error(`listing running agent jobs failed: ${runErr.message}`);
+  const busy = new Set(
+    ((running ?? []) as { conversation_id: string }[]).map(
+      (r) => r.conversation_id
+    )
+  );
 
   const lease = new Date(
     now.getTime() + AGENT_JOB_LEASE_SECONDS * 1000
   ).toISOString();
   const claimed: AgentJobRow[] = [];
-  for (const { id } of (candidates ?? []) as { id: string }[]) {
+  for (const { id, conversation_id } of rows) {
+    if (claimed.length >= limit) break;
+    if (busy.has(conversation_id)) continue;
     const { data, error: claimErr } = await db
       .from('ai_agent_jobs')
       .update({
@@ -129,9 +159,43 @@ export async function claimAgentJobs(
     if (claimErr)
       throw new Error(`claiming agent job failed: ${claimErr.message}`);
     const row = ((data ?? []) as AgentJobRow[])[0];
-    if (row) claimed.push(row);
+    if (row) {
+      claimed.push(row);
+      busy.add(conversation_id);
+    }
   }
   return claimed;
+}
+
+const WRITE_TOOLS = new Set(
+  AGENT_TOOLS.filter((t) => t.kind === 'write').map((t) => t.name)
+);
+
+/**
+ * True if an earlier attempt of this job made a real CRM write (a
+ * successful write-tool call that was not a dry run). A retry then runs
+ * with writes blocked, so it can't create a second lead, note or task.
+ */
+export async function earlierAttemptWrote(
+  db: SupabaseClient,
+  jobId: string
+): Promise<boolean> {
+  const { data, error } = await db
+    .from('ai_agent_runs')
+    .select('tool_calls')
+    .eq('job_id', jobId);
+  // Unknown → assume it wrote: blocking writes is the safe side.
+  if (error) return true;
+  return ((data ?? []) as { tool_calls: unknown }[]).some(
+    ({ tool_calls }) =>
+      Array.isArray(tool_calls) &&
+      tool_calls.some(
+        (c: { name?: string; ok?: boolean; output?: { dry_run?: boolean } }) =>
+          Boolean(
+            c?.name && WRITE_TOOLS.has(c.name) && c.ok && !c.output?.dry_run
+          )
+      )
+  );
 }
 
 async function finishJob(
@@ -201,8 +265,9 @@ async function skipReason(
 
 /**
  * Run one claimed job. Re-checks ownership right before running (a rep may
- * have taken over while it was queued). Phase 2: always a draft run, even
- * for accounts set to `live`: sending arrives in Phase 6.
+ * have taken over while it was queued). Always a draft run, even for
+ * accounts set to `live`: sending arrives in Phase 6. CRM writes follow
+ * the account's `crm_writes_enabled` (Phase 3).
  */
 export async function processAgentJob(
   db: SupabaseClient,
@@ -232,6 +297,9 @@ export async function processAgentJob(
     return { kind: 'skipped', reason: 'AI is off for the account' };
   }
 
+  const writesBlocked =
+    job.attempts > 0 && (await earlierAttemptWrote(db, job.id));
+
   const result = await runAgent(
     {
       db,
@@ -243,6 +311,7 @@ export async function processAgentJob(
       aiConfig,
       mode: 'draft',
       jobId: job.id,
+      writesBlocked,
     },
     deps
   );

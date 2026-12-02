@@ -8,6 +8,7 @@ import {
   type AgentTurn,
 } from './provider';
 import {
+  crmWritesAllowed,
   runAgent,
   type ProviderFactory,
   type RunAgentInput,
@@ -35,6 +36,7 @@ const settings = (over: Partial<AgentSettings> = {}): AgentSettings => ({
   leadsStageId: 'stage',
   allowedStageIds: [],
   assignmentPolicy: 'queue',
+  crmWritesEnabled: false,
   ...over,
 });
 
@@ -150,6 +152,65 @@ const storeFetch = vi.fn(async (url: string | URL | Request) => {
 
 beforeEach(() => {
   delete process.env.SHARAPAT_STOCK_IS_LIVE;
+});
+
+describe('crmWritesAllowed', () => {
+  it('writes in draft only when the account enabled CRM writes, never in eval or when blocked', () => {
+    const off = settings();
+    const on = settings({ crmWritesEnabled: true });
+    expect(crmWritesAllowed({ mode: 'draft', settings: off })).toBe(false);
+    expect(crmWritesAllowed({ mode: 'draft', settings: on })).toBe(true);
+    expect(crmWritesAllowed({ mode: 'eval', settings: on })).toBe(false);
+    expect(crmWritesAllowed({ mode: 'live', settings: off })).toBe(true);
+    expect(
+      crmWritesAllowed({ mode: 'draft', settings: on, writesBlocked: true })
+    ).toBe(false);
+  });
+});
+
+describe('runAgent with CRM writes on', () => {
+  it('creates the lead for real while the reply stays a draft', async () => {
+    const { factory } = scripted([
+      turn({
+        stop: 'tool_calls',
+        toolCalls: [
+          {
+            callId: 'l',
+            name: 'create_or_update_lead',
+            input: {
+              title: 'Қазан 32 л',
+              product_ids: [],
+              quantity: 1,
+              variant: null,
+              city: 'Алматы',
+              delivery_needed: true,
+              purchase_timing: null,
+              notes: null,
+            },
+          },
+        ],
+      }),
+      turn({ text: 'Жазып алдым!' }),
+    ]);
+    const { db: d, queries } = db((q) =>
+      q.table === 'deals' && q.op === 'insert'
+        ? { data: { id: 'deal-1' } }
+        : undefined
+    );
+    const r = await runAgent(
+      input(d, { settings: settings({ crmWritesEnabled: true }) }),
+      { providerFactory: factory }
+    );
+    expect(r.outcome).toBe('drafted');
+    const insert = queries.find(
+      (q) => q.table === 'deals' && q.op === 'insert'
+    );
+    expect(insert?.payload).toMatchObject({
+      stage_id: 'stage',
+      conversation_id: 'conv',
+      status: 'open',
+    });
+  });
 });
 
 describe('runAgent', () => {

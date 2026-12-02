@@ -6,10 +6,12 @@ import {
   createFollowupTask,
   createOrUpdateLead,
   handoffToHuman,
+  leadValue,
   mergeLeadBlock,
   setContactName,
   updateDealStage,
 } from './crm-tools';
+import type { QuoteRecord } from './types';
 import {
   fakeDb,
   type FakeQuery,
@@ -60,6 +62,46 @@ const leadInput = {
   purchase_timing: null,
   notes: null,
 };
+
+describe('leadValue', () => {
+  const q = (productId: string, price: number | null): QuoteRecord => ({
+    productId,
+    variantId: null,
+    sku: productId,
+    price,
+    currency: 'KZT',
+    inStock: null,
+    availableQuantity: null,
+    stockQuotable: false,
+    asOf: 'now',
+    source: 'store-bff',
+  });
+
+  it('sums quoted prices times quantity, using the latest quote', () => {
+    expect(
+      leadValue(['a', 'b'], 2, [q('a', 100), q('b', 50), q('a', 120)])
+    ).toBe(340);
+    expect(leadValue(['a'], null, [q('a', 100)])).toBe(100);
+  });
+
+  it('is null unless every product has a quoted price', () => {
+    expect(leadValue(['a', 'b'], 1, [q('a', 100)])).toBeNull();
+    expect(leadValue(['a'], 1, [q('a', null)])).toBeNull();
+    expect(leadValue([], 1, [q('a', 100)])).toBeNull();
+  });
+
+  it('is stored on the created deal', async () => {
+    const { c, queries } = ctx((qq) => {
+      if (qq.table === 'deals' && qq.op === 'select') return { data: [] };
+      if (qq.table === 'deals' && qq.op === 'insert')
+        return { data: { id: 'd' } };
+      return {};
+    });
+    c.state.quotes.push(q('p1', 45000));
+    await createOrUpdateLead.execute({ ...leadInput, product_ids: ['p1'] }, c);
+    expect(writes(queries)[0].payload).toMatchObject({ value: 90000 });
+  });
+});
 
 describe('mergeLeadBlock', () => {
   const block = `${AI_BLOCK_START}\nQuantity: 2\n${AI_BLOCK_END}`;
@@ -274,6 +316,64 @@ describe('handoff_to_human', () => {
       assigned_agent_id: 'rep-1',
     });
     expect(c.state.handedOff).toBe(true);
+  });
+
+  it('leaves the rep a handoff packet and cancels pending follow-ups', async () => {
+    const { c, queries } = ctx((q) => {
+      if (q.table === 'conversations' && q.op === 'select') {
+        return { data: { assigned_agent_id: null } };
+      }
+      if (q.table === 'deals') {
+        return {
+          data: [
+            {
+              id: 'deal-7',
+              pipeline_id: 'pipe',
+              stage_id: STAGE_A,
+              notes: null,
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    c.state.quotes.push({
+      productId: 'p1',
+      variantId: null,
+      sku: 'CL32',
+      price: 45000,
+      currency: 'KZT',
+      inStock: null,
+      availableQuantity: null,
+      stockQuotable: false,
+      asOf: '2026-12-02T10:00:00.000Z',
+      source: 'store-bff',
+    });
+    await handoffToHuman.execute(input, c);
+    const note = writes(queries).find((q) => q.table === 'contact_notes');
+    const text = (note?.payload as { note_text: string }).note_text;
+    expect(text).toContain('AI handoff: ready to buy');
+    expect(text).toContain('Suggested next step: Send Kaspi link');
+    expect(text).toContain('Lead: deal-7');
+    expect(text).toContain('• CL32: 45000 KZT, stock not confirmed');
+    expect(
+      writes(queries).find((q) => q.table === 'ai_followups')?.payload
+    ).toMatchObject({
+      status: 'cancelled',
+      cancel_reason: 'human_takeover',
+    });
+  });
+
+  it('writes no packet in dry-run mode', async () => {
+    const { c, queries } = ctx(
+      (q) =>
+        q.table === 'conversations'
+          ? { data: { assigned_agent_id: null } }
+          : {},
+      { allowWrites: false }
+    );
+    await handoffToHuman.execute(input, c);
+    expect(writes(queries)).toHaveLength(0);
   });
 
   it('never replaces a human who already owns the thread', async () => {

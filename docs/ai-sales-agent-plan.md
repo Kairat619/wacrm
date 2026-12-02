@@ -287,6 +287,21 @@ Optional env: `AI_AGENT_WORKER_CONCURRENCY` (2), `AI_AGENT_REQUEST_TIMEOUT_MS` (
 
 Not yet: live sending (Phase 6), a rep-facing drafts view (Phase 5), images and voice (Phase 4), SharapatSKLAD stock (waits on Kairat619/sharapatsklad#40).
 
+## 12c. Phase 3 status (2 Dec 2026): CRM actions and handoff
+
+Built (behind `AI_AGENT_ENABLED`, still off):
+
+- **CRM-writes switch:** migration `070_ai_agent_crm_writes.sql` adds `ai_agent_settings.crm_writes_enabled` (default false). With it on, a draft run really creates and updates the lead, leaves notes, schedules follow-ups and hands off. Customer replies stay drafts. `eval` runs never write. A missing column reads as false, so the code is safe before 070 is applied. **070 is not applied to production yet.**
+- **Write-safe retries:** a retried job whose earlier attempt made any real CRM write runs with writes blocked (`earlierAttemptWrote`), so a retry can't create a second lead, note or follow-up. If the check itself fails, writes are blocked.
+- **One run per conversation at a time:** the worker skips a conversation that already has a running job, and takes at most one job per conversation per batch, so two quick messages can't both create a lead.
+- **Lead value:** `create_or_update_lead` sets `deals.value` to the quoted price × quantity, but only when every product in the lead had its price quoted in this run. Otherwise the value is left alone.
+- **Handoff packet:** besides pausing the AI, assigning the rep and setting the inbox banner text, `handoff_to_human` adds a contact note with the reason, what the customer wants, the suggested next step, the lead id and every price the AI checked (with its timestamp). Reps see it even when the inbox banner is hidden, which happens when auto-reply is off. Reps release a thread with the existing **Resume AI** button.
+- **Follow-ups:** a pending follow-up is cancelled when the customer sends a new text message (`customer_replied`) or on handoff (`human_takeover`).
+
+Not yet (later phases): sending follow-ups and replies (Phase 6); cancelling follow-ups on non-text customer messages, opt-out or purchase; a settings UI (today it's SQL); a rep-facing drafts view (Phase 5).
+
+**To turn on CRM writes for the pilot account:** apply 070, then `update ai_agent_settings set crm_writes_enabled = true where account_id = '<account>';`
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

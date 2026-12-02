@@ -1,10 +1,17 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   agentForTurn,
   rotationPool,
   type RotationMember,
 } from '@/lib/automations/round-robin';
 import type { StringSchema } from './schema';
-import { toolError, toolOk, type AgentTool, type ToolContext } from './types';
+import {
+  toolError,
+  toolOk,
+  type AgentTool,
+  type QuoteRecord,
+  type ToolContext,
+} from './types';
 
 /** Postgres unique violation. */
 const UNIQUE_VIOLATION = '23505';
@@ -133,6 +140,102 @@ function internal(err: unknown) {
     'internal',
     'Saving to the CRM failed. Continue the conversation; do not retry this tool.'
   );
+}
+
+export type FollowupCancelReason =
+  | 'customer_replied'
+  | 'opted_out'
+  | 'purchased'
+  | 'human_takeover'
+  | 'superseded';
+
+/**
+ * Cancel the conversation's pending AI follow-up, if any. Best-effort:
+ * logs and returns on failure (including migration 069 not applied), so
+ * it can sit on the inbound path and in the handoff tool.
+ */
+export async function cancelPendingFollowups(
+  db: SupabaseClient,
+  args: {
+    accountId: string;
+    conversationId: string;
+    reason: FollowupCancelReason;
+  }
+): Promise<void> {
+  try {
+    const { error } = await db
+      .from('ai_followups')
+      .update({
+        status: 'cancelled',
+        cancel_reason: args.reason,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('account_id', args.accountId)
+      .eq('conversation_id', args.conversationId)
+      .eq('status', 'pending');
+    if (error)
+      console.warn('[ai agent] cancelling follow-ups failed:', error.message);
+  } catch (err) {
+    console.warn('[ai agent] cancelling follow-ups threw:', err);
+  }
+}
+
+/**
+ * Deal value from prices quoted in this run: sum of each product's latest
+ * quoted price × quantity (1 if unknown). Null when any product has no
+ * quoted price, so a lead never carries a guessed value.
+ */
+export function leadValue(
+  productIds: string[],
+  quantity: number | null,
+  quotes: QuoteRecord[]
+): number | null {
+  if (productIds.length === 0) return null;
+  let total = 0;
+  for (const id of productIds) {
+    const quote = [...quotes]
+      .reverse()
+      .find((q) => q.productId === id && q.price != null);
+    if (!quote || quote.price == null) return null;
+    total += quote.price * (quantity ?? 1);
+  }
+  return total;
+}
+
+/** The internal note a rep gets on handoff: why, what, next, and facts. */
+export function formatHandoffPacket(args: {
+  reason: string;
+  summary: string;
+  nextAction: string;
+  leadId: string | null;
+  quotes: QuoteRecord[];
+}): string {
+  const lines = [
+    `🤖 AI handoff: ${args.reason.replace(/_/g, ' ')}`,
+    `Customer wants: ${args.summary.trim()}`,
+    `Suggested next step: ${args.nextAction.trim()}`,
+  ];
+  if (args.leadId) lines.push(`Lead: ${args.leadId}`);
+  const seen = new Set<string>();
+  const facts = [...args.quotes].reverse().filter((q) => {
+    const key = `${q.productId}:${q.variantId ?? ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (facts.length) {
+    lines.push('Prices the AI checked:');
+    for (const q of facts.reverse()) {
+      const price = q.price == null ? 'no price' : `${q.price} ${q.currency}`;
+      const stock = q.stockQuotable
+        ? `, stock ${q.availableQuantity ?? '?'}`
+        : ', stock not confirmed';
+      lines.push(
+        `• ${q.sku || q.productId}: ${price}${stock} (as of ${q.asOf})`
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 // ------------------------------------------------------------------
@@ -271,16 +374,29 @@ export const createOrUpdateLead: AgentTool = {
       },
       ctx.now()
     );
+    const value = leadValue(
+      productIds,
+      input.quantity as number | null,
+      ctx.state.quotes
+    );
     try {
       const deal = await findOpenDeal(ctx);
       if (deal) {
         const notes = mergeLeadBlock(deal.notes, block);
+        // Value only when every product's price was quoted in this run.
+        const patch: Record<string, unknown> = { notes };
+        if (value !== null) patch.value = value;
         if (!ctx.allowWrites) {
-          return toolOk({ dry_run: true, would_update_deal: deal.id, notes });
+          return toolOk({
+            dry_run: true,
+            would_update_deal: deal.id,
+            value,
+            notes,
+          });
         }
         const { error } = await ctx.db
           .from('deals')
-          .update({ notes })
+          .update(patch)
           .eq('id', deal.id)
           .eq('account_id', ctx.accountId);
         if (error) throw new Error(error.message);
@@ -295,7 +411,12 @@ export const createOrUpdateLead: AgentTool = {
         );
       }
       if (!ctx.allowWrites) {
-        return toolOk({ dry_run: true, would_create_deal: true, notes: block });
+        return toolOk({
+          dry_run: true,
+          would_create_deal: true,
+          value,
+          notes: block,
+        });
       }
       const { data: acct } = await ctx.db
         .from('accounts')
@@ -312,7 +433,7 @@ export const createOrUpdateLead: AgentTool = {
           contact_id: ctx.contactId,
           conversation_id: ctx.conversationId,
           title: String(input.title).trim(),
-          value: 0,
+          value: value ?? 0,
           currency:
             (acct as { default_currency?: string } | null)?.default_currency ??
             'KZT',
@@ -569,6 +690,30 @@ export const handoffToHuman: AgentTool = {
         .eq('id', ctx.conversationId)
         .eq('account_id', ctx.accountId);
       if (error) throw new Error(error.message);
+
+      // The rep's handoff packet, visible on the contact even when the
+      // inbox banner isn't shown. Best-effort: the handoff already stands.
+      const deal = await findOpenDeal(ctx).catch(() => null);
+      const { error: noteErr } = await ctx.db.from('contact_notes').insert({
+        account_id: ctx.accountId,
+        contact_id: ctx.contactId,
+        user_id: ctx.configOwnerUserId,
+        note_text: formatHandoffPacket({
+          reason: String(input.reason),
+          summary: String(input.summary),
+          nextAction: String(input.suggested_next_action),
+          leadId: deal?.id ?? null,
+          quotes: ctx.state.quotes,
+        }),
+      });
+      if (noteErr) {
+        console.warn('[ai agent] handoff note failed:', noteErr.message);
+      }
+      await cancelPendingFollowups(ctx.db, {
+        accountId: ctx.accountId,
+        conversationId: ctx.conversationId,
+        reason: 'human_takeover',
+      });
       return toolOk({
         handed_off: true,
         assigned: Boolean(alreadyAssigned ?? assignee),

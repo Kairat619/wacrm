@@ -85,6 +85,13 @@ describe('enqueueAgentDraftIfEnabled', () => {
       inbound_message_id: 'wamid.1',
       conversation_id: 'conv',
     });
+    // The customer replied, so their pending follow-up is cancelled.
+    const cancel = queries.find((q) => q.table === 'ai_followups');
+    expect(cancel).toMatchObject({
+      op: 'update',
+      payload: { status: 'cancelled', cancel_reason: 'customer_replied' },
+      filters: { conversation_id: 'conv', status: 'pending' },
+    });
   });
 
   it('skips threads a human owns, and never throws', async () => {
@@ -110,7 +117,16 @@ describe('claimAgentJobs', () => {
   it('claims only rows its conditional update wins', async () => {
     let updates = 0;
     const { db, queries } = fakeDb((q) => {
-      if (q.op === 'select') return { data: [{ id: 'a' }, { id: 'b' }] };
+      if (q.op === 'select' && q.filters.status === 'running')
+        return { data: [] };
+      if (q.op === 'select') {
+        return {
+          data: [
+            { id: 'a', conversation_id: 'c1' },
+            { id: 'b', conversation_id: 'c2' },
+          ],
+        };
+      }
       updates += 1;
       // Another worker took 'b' between listing and claiming.
       return { data: updates === 1 ? [{ ...job, id: 'a' }] : [] };
@@ -128,6 +144,96 @@ describe('claimAgentJobs', () => {
       locked_by: 'w1',
       locked_until: '2026-12-02T10:05:00.000Z',
     });
+  });
+
+  it('runs one job per conversation at a time', async () => {
+    const claimedIds: string[] = [];
+    const { db } = fakeDb((q) => {
+      if (q.op === 'select' && q.filters.status === 'running') {
+        return { data: [{ conversation_id: 'busy' }] };
+      }
+      if (q.op === 'select') {
+        return {
+          data: [
+            { id: 'a', conversation_id: 'busy' },
+            { id: 'b', conversation_id: 'c1' },
+            { id: 'c', conversation_id: 'c1' },
+            { id: 'd', conversation_id: 'c2' },
+          ],
+        };
+      }
+      claimedIds.push(String(q.filters.id));
+      return { data: [{ ...job, id: q.filters.id }] };
+    });
+    const claimed = await claimAgentJobs(db, 'w1', 5);
+    // 'a': its conversation already has a running job; 'c': same as 'b'.
+    expect(claimed.map((j) => j.id)).toEqual(['b', 'd']);
+    expect(claimedIds).toEqual(['b', 'd']);
+  });
+});
+
+describe('earlier-attempt write guard', () => {
+  it('blocks writes on a retry when an earlier attempt wrote', async () => {
+    h.runAgent.mockResolvedValue({ outcome: 'drafted', detail: null });
+    process.env.AI_AGENT_ENABLED = 'true';
+    const { db } = fakeDb((q) => {
+      if (q.table === 'conversations') {
+        return {
+          data: { assigned_agent_id: null, ai_autoreply_disabled: false },
+        };
+      }
+      if (q.table === 'messages') return { data: [{ message_id: 'wamid.1' }] };
+      if (q.table === 'ai_agent_settings') return { data: settingsRow };
+      if (q.table === 'ai_agent_runs') {
+        return {
+          data: [
+            {
+              tool_calls: [
+                { name: 'search_products', ok: true, output: {} },
+                {
+                  name: 'create_or_update_lead',
+                  ok: true,
+                  output: { lead_id: 'd1', created: true },
+                },
+              ],
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    await processAgentJob(db, { ...job, attempts: 1 });
+    expect(h.runAgent.mock.calls[0][0]).toMatchObject({ writesBlocked: true });
+  });
+
+  it('allows writes when earlier attempts only ran dry or read', async () => {
+    h.runAgent.mockResolvedValue({ outcome: 'drafted', detail: null });
+    const { db } = fakeDb((q) =>
+      q.table === 'ai_agent_runs'
+        ? {
+            data: [
+              {
+                tool_calls: [
+                  {
+                    name: 'add_conversation_note',
+                    ok: true,
+                    output: { dry_run: true },
+                  },
+                ],
+              },
+            ],
+          }
+        : q.table === 'conversations'
+          ? { data: { assigned_agent_id: null, ai_autoreply_disabled: false } }
+          : q.table === 'messages'
+            ? { data: [{ message_id: 'wamid.1' }] }
+            : q.table === 'ai_agent_settings'
+              ? { data: settingsRow }
+              : {}
+    );
+    process.env.AI_AGENT_ENABLED = 'true';
+    await processAgentJob(db, { ...job, attempts: 1 });
+    expect(h.runAgent.mock.calls[0][0]).toMatchObject({ writesBlocked: false });
   });
 });
 

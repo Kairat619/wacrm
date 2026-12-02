@@ -27,6 +27,12 @@ export interface AgentSettings {
   leadsStageId: string | null;
   allowedStageIds: string[];
   assignmentPolicy: AssignmentPolicy;
+  /**
+   * Phase 3: let the agent update the CRM (leads, notes, follow-ups,
+   * handoff) while customer replies stay drafts. Migration 070; a
+   * missing column reads as false.
+   */
+  crmWritesEnabled: boolean;
 }
 
 interface Row {
@@ -46,6 +52,7 @@ interface Row {
   leads_stage_id: string | null;
   allowed_stage_ids: string[] | null;
   assignment_policy: AssignmentPolicy;
+  crm_writes_enabled?: boolean | null;
 }
 
 /** Postgres "relation does not exist": migration 067 not applied yet. */
@@ -94,6 +101,7 @@ export function toAgentSettings(row: Row): AgentSettings | null {
     leadsStageId: row.leads_stage_id,
     allowedStageIds: row.allowed_stage_ids ?? [],
     assignmentPolicy: row.assignment_policy,
+    crmWritesEnabled: row.crm_writes_enabled === true,
   };
 }
 

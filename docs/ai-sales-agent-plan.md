@@ -367,7 +367,7 @@ Not in Phase 6: product cards (sending product photos needs a verified public im
 
 **Why:** the account's round-robin automation assigns almost every new chat to a rep on arrival (638 of 641 in a week), so an "unassigned chats only" rollout would never go live. Instead, the AI gets its own team member. Round-robin gives Aigul her share of new chats, she answers them, and she hands them to people when she can't.
 
-Built (migration `074_ai_agent_seat.sql`, **not applied yet**):
+Built (migration `074_ai_agent_seat.sql`, **applied to production on 2 Dec 2026**; the seat is not set yet):
 
 - `ai_agent_settings.ai_seat_user_id`: Aigul's user id. A chat assigned to her is the AI's. A chat assigned to anyone else, or where the AI is paused, stays draft-only with no CRM writes.
 - **Live replies in Aigul's chats** use the Phase 6 send gate plus a new `claim_ai_seat_reply_slot(...)`, which atomically checks the chat is still assigned to Aigul, not paused, and under the per-chat cap. Replies are sent under Aigul's user. `live_percent` doesn't apply to her chats (her share is the rotation); her `live_schedule` and business hours do.
@@ -380,7 +380,7 @@ Built (migration `074_ai_agent_seat.sql`, **not applied yet**):
 
 ### Setting up Aigul
 
-1. Apply migration 074.
+1. ~~Apply migration 074~~ (done).
 2. **In Team settings, invite a member** with the role **agent** and a name that shows it's an assistant, e.g. "Aigul (AI)". Use an email you control and accept the invite once. Nobody needs to log in as her afterwards.
 3. Find her user id and store it:
    ```sql

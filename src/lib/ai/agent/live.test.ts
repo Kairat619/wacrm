@@ -320,4 +320,28 @@ describe('one reply per message', () => {
     delete process.env.AI_AGENT_SEND_ENABLED;
     expect(await enqueueAgentDraftIfEnabled(off.db, args, NOW)).toBe('draft');
   });
+
+  it('never goes live for a rep-owned chat, even inside the rollout', async () => {
+    const owned = world((q) =>
+      q.table === 'conversations'
+        ? { data: { assigned_agent_id: 'rep-1', ai_autoreply_disabled: false } }
+        : undefined
+    );
+    // The one-shot bot keeps its own rules; the agent only drafts here.
+    expect(await enqueueAgentDraftIfEnabled(owned.db, args, NOW)).toBe('draft');
+
+    h.runAgent.mockResolvedValue({ ...replied });
+    await processAgentJob(owned.db, job, {
+      now: () => NOW,
+      sendText: h.sendText,
+    });
+    expect(h.runAgent.mock.calls[0][0]).toMatchObject({
+      mode: 'draft',
+      writesBlocked: true,
+    });
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(
+      owned.queries.some((q) => q.table === 'rpc:claim_ai_reply_slot')
+    ).toBe(false);
+  });
 });

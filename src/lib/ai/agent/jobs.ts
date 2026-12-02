@@ -95,11 +95,14 @@ export async function enqueueAgentDraftIfEnabled(
       assigned_agent_id: string | null;
       ai_autoreply_disabled: boolean | null;
     } | null;
-    if (!c || c.assigned_agent_id || c.ai_autoreply_disabled) return 'none';
+    if (!c) return 'none';
     await enqueueAgentJob(db, {
       ...args,
       inboundMessageId: args.inboundMessageId,
     });
+    // A chat a rep owns (or where the AI is paused) still gets a draft, as
+    // a suggestion for that rep, but never a live reply.
+    if (c.assigned_agent_id || c.ai_autoreply_disabled) return 'draft';
     return goesLive(settings, args.conversationId, now, aiAgentSendEnabled())
       ? 'live'
       : 'draft';
@@ -266,7 +269,9 @@ async function latestCustomerMessage(
 async function inspectJob(
   db: SupabaseClient,
   job: AgentJobRow
-): Promise<{ skip: string } | { latest: LatestCustomer | null }> {
+): Promise<
+  { skip: string } | { latest: LatestCustomer | null; humanOwned: boolean }
+> {
   const { data: conv } = await db
     .from('conversations')
     .select('assigned_agent_id, ai_autoreply_disabled')
@@ -278,16 +283,18 @@ async function inspectJob(
     ai_autoreply_disabled: boolean | null;
   } | null;
   if (!c) return { skip: 'conversation not found' };
-  if (c.assigned_agent_id) return { skip: 'a human owns the conversation' };
-  if (c.ai_autoreply_disabled)
-    return { skip: 'AI is paused on this conversation' };
 
   // A newer customer message has its own job; answering this one would be stale.
   const latest = await latestCustomerMessage(db, job.conversation_id);
   if (latest?.message_id && latest.message_id !== job.inbound_message_id) {
     return { skip: 'a newer message arrived' };
   }
-  return { latest };
+  // A rep owns the chat, or the AI is paused on it: the run still drafts a
+  // suggestion for the rep, but never sends and never writes to the CRM.
+  return {
+    latest,
+    humanOwned: Boolean(c.assigned_agent_id || c.ai_autoreply_disabled),
+  };
 }
 
 /**
@@ -445,7 +452,8 @@ async function deliverLiveReply(
 
 /**
  * Run one claimed job. Re-checks ownership right before running (a rep may
- * have taken over while it was queued). A conversation inside the live
+ * have taken over while it was queued): a rep-owned or paused chat gets a
+ * draft for the rep with CRM writes blocked, never a live reply. A conversation inside the live
  * rollout (`goesLive`) runs in `live` mode and its reply goes through
  * `deliverLiveReply`; every other run stays a draft. CRM writes follow
  * the mode (live always writes) and `crm_writes_enabled` for drafts.
@@ -479,9 +487,13 @@ export async function processAgentJob(
     return { kind: 'skipped', reason: 'AI is off for the account' };
   }
 
+  // Rep-owned chats: draft only, no CRM writes (the rep's lead and the
+  // assignment are theirs). Retries never repeat an earlier write.
   const writesBlocked =
-    job.attempts > 0 && (await earlierAttemptWrote(db, job.id));
+    inspected.humanOwned ||
+    (job.attempts > 0 && (await earlierAttemptWrote(db, job.id)));
   const live =
+    !inspected.humanOwned &&
     inspected.latest !== null &&
     goesLive(settings, job.conversation_id, now(), aiAgentSendEnabled());
 

@@ -247,7 +247,20 @@ Findings and deviations from §7:
 - Lead notes: the agent owns only a marked `[AI lead summary]` block inside `deals.notes`; rep text outside it is kept.
 - `find_similar_products` moves to Phase 4 with vision.
 
-Before Phase 2: apply 067–069 to staging; answer open questions 1–3; set the leads pipeline/stage for the pilot account.
+Before Phase 2: apply 067–069; answer open questions 1–3; set the leads pipeline/stage for the pilot account.
+
+**Findings, 2 Dec 2026:**
+
+- **No staging project exists.** The Supabase org has only `wacrm` (production, `main` branch) and an unrelated project. Migrations 067–069 would go straight to production.
+- **store-bff stock is not warehouse stock.** SKU `M-0002` (Труси Ж 2000, a top seller): SharapatSKLAD shows 6 available in Сату қойма and 3 in АлмаСити Дүкені, but store-bff `/products/{id}/stock` returns 0. Only 2 of the first 500 store-bff products show any stock, and both are TEST items. Stock must come from a SharapatSKLAD API; `SHARAPAT_STOCK_IS_LIVE` stays off.
+- **Leads pipeline:** Сату каналы (`4a92eeb7-5ce4-40f5-83f1-e4f031d101f1`, account `90c36331-7bb6-471b-8c1d-11d0d8c9e389`). Its stages are order-fulfilment steps: 0 Тапсырыс өңделуде `1a6f603e-…`, 1 Төлем & Әдрес күтілуде `e26e7d38-…`, 2 Қосымша Тауар қосу `8adb8773-…`, 3 Отправка ға дайын `08244e3e-…`. 
+
+**Applied to production, 2 Dec 2026** (approved by the owner; there is no staging project):
+
+- Migrations 067–069 are applied. All four tables exist.
+- A new stage, **AI лид** (`7e2a83ba-a05a-44fc-8315-be207dcad061`), now sits at position 0 of Сату каналы. The existing stages each moved down one position; no deals changed.
+- An `ai_agent_settings` row exists for the account with `agent_mode = off`, the leads pipeline set to Сату каналы, and the landing stage set to AI лид.
+- Stock locations that count as available for WhatsApp sales: **Сату қойма (WH-Sales) + Орталық СКЛАД (WH-MAIN)**, summed. They must be read from a SharapatSKLAD API.
 
 ## 13. Roadmap
 

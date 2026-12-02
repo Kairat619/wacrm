@@ -217,7 +217,7 @@ export const getStockAndPrice: AgentTool = {
       }
     } else {
       data.stock_note =
-        'Availability is not confirmed live. Do not say whether it is in stock or how many are left; say a sales rep will confirm availability.';
+        'Availability is not confirmed live. Do not say whether it is in stock or how many are left; mention that a sales rep will confirm availability and keep helping. This alone is not a reason to hand off.';
     }
     return toolOk(data);
   },

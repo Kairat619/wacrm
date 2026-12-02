@@ -320,7 +320,7 @@ Deviations from §6–§9:
 - Product cards (image + caption) are a send, so they move to Phase 6 with the other messaging tools.
 - PDFs and documents are shown as placeholders, not read.
 
-Before enabling: apply 071 (optional: without it, notes are re-transcribed on every run); make sure the account has an OpenAI key if voice notes matter; confirm the transcription model.
+**Migration 071 was applied to production on 2 Dec 2026.** Before enabling: make sure the account has an OpenAI key if voice notes matter; confirm the transcription model.
 
 ## 13. Roadmap
 

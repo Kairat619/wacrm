@@ -1701,7 +1701,9 @@
       "assignmentUpdateFailed": "Тағайындауды жаңарту мүмкін болмады",
       "loadingOlder": "Жүктелуде…",
       "loadOlder": "Ертерек хабарламаларды жүктеу",
-      "unknown": "Белгісіз"
+      "unknown": "Белгісіз",
+      "reassignOwnedByOther": "{name} иесі болған лидті тек әкімші қайта тағайындай алады",
+      "reassignBlocked": "Бұл лид басқа менеджерге бекітілген. Оны тек әкімші қайта тағайындай алады."
     },
     "sessionTimer": {
       "expired": "Expired",

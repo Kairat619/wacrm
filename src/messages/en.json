@@ -1701,7 +1701,9 @@
       "assignmentUpdateFailed": "Failed to update assignment",
       "loadingOlder": "Loading…",
       "loadOlder": "Load older messages",
-      "unknown": "Unknown"
+      "unknown": "Unknown",
+      "reassignOwnedByOther": "Only an admin can reassign a lead {name} owns",
+      "reassignBlocked": "This lead belongs to another rep. Only an admin can reassign it."
     },
     "sessionTimer": {
       "expired": "Expired",
@@ -3262,7 +3264,8 @@
       "enterApiKey": "Enter an API key to test.",
       "validateFailed": "Could not validate the API key.",
       "loadUsageFailed": "Failed to load usage",
-      "transcriptionKeyError": "Voice transcription key: {message}"
+      "transcriptionKeyError": "Voice transcription key: {message}",
+      "conversationOwnedByOther": "This conversation belongs to another rep. Only an admin can reassign it."
     },
     "common": {
       "failedToLoadConversation": "Failed to load conversation",

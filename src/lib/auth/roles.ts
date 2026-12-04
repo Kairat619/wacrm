@@ -98,6 +98,33 @@ export function canViewOnly(role: AccountRole): boolean {
   return role === "viewer";
 }
 
+/**
+ * May this member change who a conversation is assigned to?
+ *
+ * Admins and owners can always reassign. Agents can claim an
+ * unassigned conversation, hand off or release one they own, and take
+ * one over from the AI seat, but they cannot move a lead another rep
+ * owns. That stops reps from claiming colleagues' round-robin leads.
+ * Viewers never write.
+ *
+ * Mirrored by the `guard_conversation_reassignment` trigger (migration
+ * 076). That trigger is the real enforcement, and this predicate keeps
+ * UI gates and API routes in step with it.
+ */
+export function canReassignConversation(args: {
+  role: AccountRole;
+  userId: string;
+  currentOwnerId: string | null | undefined;
+  /** The AI seat's user id, when known. Its chats count as unowned. */
+  seatUserId?: string | null;
+}): boolean {
+  const { role, userId, currentOwnerId, seatUserId } = args;
+  if (!canSendMessages(role)) return false;
+  if (hasMinRole(role, "admin")) return true;
+  if (!currentOwnerId || currentOwnerId === userId) return true;
+  return Boolean(seatUserId) && currentOwnerId === seatUserId;
+}
+
 /** Owner only: irreversible destructive operations. */
 export function canDeleteAccount(role: AccountRole): boolean {
   return role === "owner";

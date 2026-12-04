@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server'
+import { loadSeat } from '@/lib/ai/agent/seat'
+import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { canReassignConversation } from '@/lib/auth/roles'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
@@ -29,7 +32,7 @@ type Params = { params: Promise<{ conversationId: string }> }
  */
 export async function POST(request: Request, { params }: Params) {
   try {
-    const { supabase, accountId, userId } = await requireRole('agent')
+    const { supabase, accountId, userId, role } = await requireRole('agent')
 
     // Reuse the send bucket: this is a cheap per-user inbox action and
     // toggling it in a tight loop has no legitimate use.
@@ -50,7 +53,7 @@ export async function POST(request: Request, { params }: Params) {
     // Confirm the conversation is in the caller's account before writing.
     const { data: conv, error: convErr } = await supabase
       .from('conversations')
-      .select('id')
+      .select('id, assigned_agent_id')
       .eq('id', conversationId)
       .eq('account_id', accountId)
       .maybeSingle()
@@ -65,11 +68,34 @@ export async function POST(request: Request, { params }: Params) {
       return NextResponse.json({ error: t('common.conversationNotFound') }, { status: 404 })
     }
 
+    // Same rule as the DB reassignment guard (migration 076): an agent
+    // can't move a lead another rep owns. The seat id is only readable by
+    // admins under RLS, so look it up with the service client.
+    const owner = (conv as { assigned_agent_id: string | null })
+      .assigned_agent_id
+    const mayReassign =
+      canReassignConversation({ role, userId, currentOwnerId: owner }) ||
+      canReassignConversation({
+        role,
+        userId,
+        currentOwnerId: owner,
+        seatUserId: (await loadSeat(supabaseAdmin(), accountId))?.userId,
+      })
+
     const update: Record<string, unknown> = { ai_autoreply_disabled: paused }
 
     if (paused) {
-      if (assignToMe) update.assigned_agent_id = userId
+      // Taking over pauses the bot either way, and claims the thread only
+      // when the caller may (never off another rep).
+      if (assignToMe && mayReassign) update.assigned_agent_id = userId
     } else {
+      // Resuming releases the assignee, so it's a reassignment too.
+      if (!mayReassign) {
+        return NextResponse.json(
+          { error: t('ai.conversationOwnedByOther') },
+          { status: 403 },
+        )
+      }
       // Resuming hands the thread *back to the bot*. Clear the pause and
       // the handoff note, and — crucially — release ANY assignment, not
       // just the caller's own: the auto-reply eligibility gate stands

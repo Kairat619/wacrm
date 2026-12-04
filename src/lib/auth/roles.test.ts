@@ -5,6 +5,7 @@ import {
   canDeleteAccount,
   canEditSettings,
   canManageMembers,
+  canReassignConversation,
   canSendMessages,
   canTransferOwnership,
   canViewOnly,
@@ -126,5 +127,51 @@ describe("capability predicates", () => {
     expect(canTransferOwnership("admin")).toBe(false);
     expect(canTransferOwnership("agent")).toBe(false);
     expect(canTransferOwnership("viewer")).toBe(false);
+  });
+});
+
+describe("canReassignConversation", () => {
+  const me = "u-me";
+  const other = "u-other";
+  const seat = "u-seat";
+
+  it("lets admins and owners move any lead", () => {
+    for (const role of ["admin", "owner"] as const) {
+      expect(
+        canReassignConversation({ role, userId: me, currentOwnerId: other }),
+      ).toBe(true);
+    }
+  });
+
+  it("lets an agent claim unassigned leads and move their own", () => {
+    expect(
+      canReassignConversation({ role: "agent", userId: me, currentOwnerId: null }),
+    ).toBe(true);
+    expect(
+      canReassignConversation({ role: "agent", userId: me, currentOwnerId: me }),
+    ).toBe(true);
+  });
+
+  it("blocks an agent from taking another rep's lead", () => {
+    expect(
+      canReassignConversation({ role: "agent", userId: me, currentOwnerId: other }),
+    ).toBe(false);
+  });
+
+  it("treats the AI seat's chats as unowned", () => {
+    expect(
+      canReassignConversation({
+        role: "agent",
+        userId: me,
+        currentOwnerId: seat,
+        seatUserId: seat,
+      }),
+    ).toBe(true);
+  });
+
+  it("never lets viewers reassign", () => {
+    expect(
+      canReassignConversation({ role: "viewer", userId: me, currentOwnerId: null }),
+    ).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { canReassignConversation } from "@/lib/auth/roles";
 import { usePresence } from "@/hooks/use-presence";
 import { PresenceDot } from "@/components/presence/presence-dot";
 import { presenceLabel } from "@/lib/presence";
@@ -204,7 +205,7 @@ export function MessageThread({
   const tTimer = useTranslations("inbox.sessionTimer");
   const tQuote = useTranslations("inbox.replyQuote");
 
-  const { user, profile } = useAuth();
+  const { user, profile, accountRole } = useAuth();
   const costNudges = profile?.beta_features?.includes("cost-nudges") ?? false;
   const { getPresence, getRow, now } = usePresence();
   const [loading, setLoading] = useState(false);
@@ -1133,7 +1134,13 @@ export function MessageThread({
 
       if (error) {
         console.error("Failed to update assignment:", error);
-        toast.error(t("assignmentUpdateFailed"));
+        // 42501 = the reassignment guard (migration 076): someone else
+        // took the lead after this view loaded.
+        toast.error(
+          error.code === "42501"
+            ? t("reassignBlocked")
+            : t("assignmentUpdateFailed")
+        );
         return;
       }
 
@@ -1171,6 +1178,17 @@ export function MessageThread({
   const assignLabel = assignedAgentId
     ? (currentAssignee?.full_name ?? t("assigned"))
     : t("assign");
+  // Agents can't move a lead another rep owns; the DB enforces the same
+  // rule. The AI seat's id isn't visible to agents, so a seat-owned chat
+  // reads as locked here — the AI banner's "Take over" handles that case.
+  const canReassign =
+    !!user &&
+    !!accountRole &&
+    canReassignConversation({
+      role: accountRole,
+      userId: user.id,
+      currentOwnerId: assignedAgentId,
+    });
 
   return (
     // `min-w-0` is load-bearing: the page already puts min-w-0 on the
@@ -1312,7 +1330,13 @@ export function MessageThread({
               align="end"
               className="border-border bg-popover"
             >
-              {assignableProfiles.length === 0 ? (
+              {!canReassign ? (
+                <DropdownMenuItem disabled className="text-sm text-muted-foreground">
+                  {t("reassignOwnedByOther", {
+                    name: currentAssignee?.full_name ?? t("assigned"),
+                  })}
+                </DropdownMenuItem>
+              ) : assignableProfiles.length === 0 ? (
                 <DropdownMenuItem disabled className="text-sm text-muted-foreground">
                   {t("noTeammatesAvailable")}
                 </DropdownMenuItem>
@@ -1347,7 +1371,7 @@ export function MessageThread({
                   );
                 })
               )}
-              {assignedAgentId && (
+              {canReassign && assignedAgentId && (
                 <>
                   <DropdownMenuSeparator className="bg-border" />
                   <DropdownMenuItem

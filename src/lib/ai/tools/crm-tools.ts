@@ -31,6 +31,8 @@ const nullableText = (
 // Pure helpers (exported for tests)
 // ------------------------------------------------------------------
 
+export type LeadQuality = 'hot' | 'warm' | 'cold';
+
 export interface Qualification {
   quantity: number | null;
   variant: string | null;
@@ -38,6 +40,7 @@ export interface Qualification {
   delivery_needed: boolean | null;
   purchase_timing: string | null;
   notes: string | null;
+  quality?: LeadQuality | null;
 }
 
 export function formatLeadBlock(
@@ -46,6 +49,7 @@ export function formatLeadBlock(
   at: Date
 ): string {
   const lines = [AI_BLOCK_START];
+  if (q.quality) lines.push(`Lead quality: ${q.quality}`);
   if (productIds.length) lines.push(`Products: ${productIds.join(', ')}`);
   if (q.quantity != null) lines.push(`Quantity: ${q.quantity}`);
   if (q.variant) lines.push(`Variant: ${q.variant}`);
@@ -111,6 +115,43 @@ function internal(err: unknown) {
     'internal',
     'Saving to the CRM failed. Continue the conversation; do not retry this tool.'
   );
+}
+
+/**
+ * Record the AI's verdict on this conversation for the morning handover
+ * (migration 077). Best-effort: a failure (or the table not existing yet)
+ * only logs, and the lead itself is still saved.
+ */
+async function saveLeadTriage(
+  ctx: ToolContext,
+  quality: LeadQuality,
+  summary: string
+): Promise<void> {
+  try {
+    const { error } = await ctx.db.from('ai_lead_triage').upsert(
+      {
+        conversation_id: ctx.conversationId,
+        account_id: ctx.accountId,
+        quality,
+        summary: summary
+          .split('\n')
+          .filter(
+            (l) =>
+              l !== AI_BLOCK_START &&
+              l !== AI_BLOCK_END &&
+              !l.startsWith('Updated:')
+          )
+          .join(' · ')
+          .slice(0, 500),
+        updated_at: ctx.now().toISOString(),
+      },
+      { onConflict: 'conversation_id' }
+    );
+    if (error)
+      console.warn('[ai agent] saving lead triage failed:', error.message);
+  } catch (err) {
+    console.warn('[ai agent] saving lead triage threw:', err);
+  }
 }
 
 export type FollowupCancelReason =
@@ -290,7 +331,7 @@ export const createOrUpdateLead: AgentTool = {
   name: 'create_or_update_lead',
   kind: 'write',
   description:
-    'Create the lead (deal) for this conversation, or update it if one is open. Call when the customer shows buying interest in a specific product, and again when qualification details change. Pass null for details not known yet.',
+    'Create the lead (deal) for this conversation, or update it if one is open. Call when the customer shows buying interest in a specific product, and again when qualification details or lead_quality change. Pass null for details not known yet.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -318,6 +359,12 @@ export const createOrUpdateLead: AgentTool = {
         80
       ),
       notes: nullableText('Anything else a rep needs to know.', 500),
+      lead_quality: {
+        type: 'string',
+        enum: ['hot', 'warm', 'cold'],
+        description:
+          'hot: ready to buy soon (product plus quantity, city or timing known); warm: interested in a specific product, still deciding; cold: browsing, no clear intent.',
+      },
     },
     required: [
       'title',
@@ -328,6 +375,7 @@ export const createOrUpdateLead: AgentTool = {
       'delivery_needed',
       'purchase_timing',
       'notes',
+      'lead_quality',
     ],
     additionalProperties: false,
   },
@@ -342,6 +390,7 @@ export const createOrUpdateLead: AgentTool = {
         delivery_needed: input.delivery_needed as boolean | null,
         purchase_timing: input.purchase_timing as string | null,
         notes: input.notes as string | null,
+        quality: input.lead_quality as LeadQuality,
       },
       ctx.now()
     );
@@ -350,6 +399,11 @@ export const createOrUpdateLead: AgentTool = {
       input.quantity as number | null,
       ctx.state.quotes
     );
+    // The night-shift verdict for the morning handover, saved even when no
+    // leads pipeline is configured.
+    if (ctx.allowWrites) {
+      await saveLeadTriage(ctx, input.lead_quality as LeadQuality, block);
+    }
     try {
       const deal = await findOpenDeal(ctx);
       if (deal) {

@@ -393,6 +393,35 @@ Built (migration `074_ai_agent_seat.sql`, **applied to production on 2 Dec 2026*
 
 Known gaps: Sunday isn't treated as a day off by the schedule; a chat assigned to Aigul by a rep by hand follows the same rules (answered when open, released otherwise).
 
+## 12h. Cost, live stock and the night shift (5 Dec 2026)
+
+**Model:** the pilot account's agent now runs on `claude-haiku-5-5` ($0.10 / $0.50 per 1M tokens, about 40× cheaper than Opus 5.5), set in `ai_agent_settings.agent_model`. Pilot volume is 1,000–2,700 customer messages a day, so drafting everything on Opus would have cost roughly $70–190 a day. Watch draft quality; each run records its model.
+
+**Reps' hours:** 10:00–22:00 every day (`business_hours_start = 10`, `business_hours_end = 22`, `live_schedule = 'after_hours'`). Aigul's shift is 22:00–10:00.
+
+### Live stock from SharapatSKLAD
+
+- SharapatSKLAD's `GET /api/ai/sales-stock/{product_id}` (Kairat619/sharapatsklad#40, deployed at `sharapatsklad-production.up.railway.app`) sums Сату қойма + Орталық СКЛАД (available = quantity − reserved) and requires the `X-AI-Gateway-Key` header.
+- `get_stock_and_price` now takes the **price from the store** and the **stock from SharapatSKLAD**. The store's own stock figure (only the empty online location) is never quoted.
+- **Stock is told to customers only when both** `SHARAPAT_STOCK_IS_LIVE=true` and `SHARAPAT_SKLAD_AI_KEY` are set. If SharapatSKLAD fails (401 bad key, 503 locations not matched, timeout), the price is still quoted and availability falls back to "a rep will confirm"; it is never shown as "0 in stock". Stock is per product, so it is never stated for a single variant.
+
+**To switch on:**
+1. Create a long random key (e.g. 48+ characters).
+2. SharapatSKLAD **backend** service on Railway: `AI_GATEWAY_KEY=<key>` (and optionally `AI_SALES_LOCATION_CODES`, default `WH-Sales,WH-MAIN`).
+3. waCRM **web and worker** services: `SHARAPAT_SKLAD_AI_KEY=<same key>`, optionally `SHARAPAT_SKLAD_AI_URL` (default `https://sharapatsklad-production.up.railway.app/api`), then `SHARAPAT_STOCK_IS_LIVE=true`.
+4. Check with a known product, e.g. M-0002 Труси Ж 2000 (6 in Сату қойма at the time of writing).
+
+### Night shift: Aigul takes every new chat, then hands over in the morning
+
+- **Lead quality** (migration `077_ai_lead_triage.sql`, **not applied yet**): `create_or_update_lead` now requires `lead_quality`: `hot` (ready to buy soon), `warm` (specific product, still deciding) or `cold` (browsing). The latest verdict and a one-line summary are kept in `ai_lead_triage`, one row per conversation. Prompt `sales-v4` explains the grades and tells the model when reps are offline and when they're back, so night handoffs say "a manager will reply after 10:00".
+- **Night takeover:** while Aigul's seat is open (sending on, account `live`, outside 10:00–22:00), the round-robin step gives **every** new chat to Aigul instead of an equal share. Chats reps already own stay with them (drafts only).
+- **Morning handover** (worker task, every 30 s, independent of `AI_AGENT_ENABLED`): whenever the seat is closed, at 10:00 or when sending is switched off, every chat still on Aigul moves to the team:
+  - **hot and warm** leads to reps by the account's handoff policy (round-robin), hot first, with a 🌙 banner and a contact note carrying the AI's summary;
+  - **cold or ungraded** chats to the shared inbox, so they don't take a rep's rotation turn.
+- Existing safety nets stay: a customer waiting on Aigul over 2 minutes is released at once, and a reply the gate blocks goes straight to a human.
+
+**Going live for the night shift** (after the pilot gates pass): apply 077 → `agent_mode = 'live'` → `AI_AGENT_SEND_ENABLED=true` on web and worker. From the next 22:00, new chats go to Aigul; at 10:00 her chats go to the team.
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

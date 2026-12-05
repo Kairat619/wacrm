@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { buildAgentSystemPrompt, PROMPT_VERSION } from './prompt';
+import {
+  buildAgentSystemPrompt,
+  buildContextNote,
+  PROMPT_VERSION,
+} from './prompt';
 import { getStockAndPrice } from '@/lib/ai/tools/product-tools';
 import { handoffToHuman } from '@/lib/ai/tools/crm-tools';
 
-describe('sales prompt (v3)', () => {
+describe('sales prompt (v4)', () => {
   const prompt = buildAgentSystemPrompt(null);
 
-  it('is version sales-v3', () => {
-    expect(PROMPT_VERSION).toBe('sales-v3');
+  it('is version sales-v4', () => {
+    expect(PROMPT_VERSION).toBe('sales-v4');
   });
 
   it('tells the model unconfirmed stock is not a reason to hand off', () => {
@@ -33,5 +37,33 @@ describe('sales prompt (v3)', () => {
   it('stays byte-stable for prompt caching', () => {
     expect(buildAgentSystemPrompt(null)).toBe(prompt);
     expect(prompt).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  });
+});
+
+describe('night shift context (v4)', () => {
+  it('asks for an honest lead grade', () => {
+    const prompt = buildAgentSystemPrompt(null);
+    expect(prompt).toContain('Grade every lead with lead_quality');
+  });
+
+  it('tells the model when reps are offline and when they are back', () => {
+    const base = {
+      now: new Date('2026-12-05T18:00:00Z'),
+      contactName: null,
+      knowledge: [],
+    };
+    expect(
+      buildContextNote({
+        ...base,
+        repHours: { start: 10, end: 22, online: false },
+      })
+    ).toContain('Sales reps are offline now. They are back at 10:00');
+    expect(
+      buildContextNote({
+        ...base,
+        repHours: { start: 10, end: 22, online: true },
+      })
+    ).toContain('Sales reps are online now (working hours 10:00–22:00)');
+    expect(buildContextNote(base)).not.toContain('Sales reps');
   });
 });

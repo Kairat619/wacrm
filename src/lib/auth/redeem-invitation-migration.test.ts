@@ -31,6 +31,8 @@ const tablesWithoutDomainData = new Set([
   "ai_followups",
   // Voice-note transcripts (071) hang off a message, so off a conversation.
   "ai_media_transcripts",
+  // Lead triage (077) is one row per conversation.
+  "ai_lead_triage",
 ]);
 
 function accountScopedTables(): Set<string> {

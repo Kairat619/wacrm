@@ -1,11 +1,12 @@
 import { searchCatalog } from '@/lib/sharapat/catalog';
 import {
   StoreNotFoundError,
+  fetchSalesStock,
   fetchStoreProduct,
-  fetchStoreStock,
   isProductId,
   stockIsLive,
   storeProductUrl,
+  type SalesStock,
 } from '@/lib/sharapat/store-live';
 import {
   toolError,
@@ -145,13 +146,26 @@ export const getStockAndPrice: AgentTool = {
     const variantId = (input.variant_id as string | null) ?? null;
     const quantity = (input.quantity as number | null) ?? null;
 
+    // Price from the store; stock from SharapatSKLAD (Сату қойма + Орталық
+    // СКЛАД) when live stock is switched on. The store's own stock figure
+    // counts only the empty online location, so it is never quoted.
+    const live = stockIsLive();
     let product;
-    let stock;
+    let stock: SalesStock | null = null;
     try {
-      [product, stock] = await Promise.all([
+      const [p, s] = await Promise.all([
         fetchStoreProduct(id, ctx.fetchImpl),
-        fetchStoreStock(id, ctx.fetchImpl),
+        live
+          ? fetchSalesStock(id, ctx.fetchImpl).catch((err) => {
+              // Price can still be quoted; availability falls back to
+              // "a rep will confirm".
+              console.warn('[ai agent] live stock unavailable:', err);
+              return null;
+            })
+          : Promise.resolve(null),
       ]);
+      product = p;
+      stock = s;
     } catch (err) {
       if (err instanceof StoreNotFoundError) return notFound();
       return toolError('live_data_unavailable', STORE_DOWN);
@@ -159,8 +173,8 @@ export const getStockAndPrice: AgentTool = {
 
     let price = product.price;
     let sku = product.sku;
-    let inStock = stock.inStock;
-    let available = stock.availableQuantity;
+    let inStock = stock?.inStock ?? null;
+    let available = stock?.availableQuantity ?? null;
     if (variantId) {
       const variant = product.variants.find((v) => v.id === variantId);
       if (!variant) {
@@ -171,13 +185,12 @@ export const getStockAndPrice: AgentTool = {
       }
       price = variant.price ?? price;
       sku = variant.sku || sku;
-      // Per-variant stock only when the store reports it; otherwise the
-      // product-level figure is not safe to attribute to one variant.
-      inStock = variant.inStock;
-      available = variant.availableQuantity;
+      // SharapatSKLAD stock is per product, not per variant: never
+      // attribute it to one variant.
+      inStock = null;
+      available = null;
     }
 
-    const live = stockIsLive();
     const asOf = ctx.now().toISOString();
     const quote: QuoteRecord = {
       productId: id,
@@ -187,9 +200,9 @@ export const getStockAndPrice: AgentTool = {
       currency: product.currency,
       inStock,
       availableQuantity: available,
-      stockQuotable: live && inStock !== null,
+      stockQuotable: live && stock !== null && inStock !== null,
       asOf,
-      source: 'store-bff',
+      source: stock ? 'sharapatsklad' : 'store-bff',
     };
     ctx.state.quotes.push(quote);
 

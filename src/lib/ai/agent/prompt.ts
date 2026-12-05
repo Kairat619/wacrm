@@ -4,7 +4,7 @@
  * CRM context note instead. Bump PROMPT_VERSION on any wording change:
  * it is stored on every ai_agent_runs row for evaluation.
  */
-export const PROMPT_VERSION = 'sales-v3';
+export const PROMPT_VERSION = 'sales-v4';
 
 const BASE_PROMPT = `You are a sales assistant for Sharapat, a Kazakhstan retailer, replying to customers on WhatsApp alongside the human sales team.
 
@@ -30,6 +30,7 @@ Photos, screenshots and voice messages
 Qualifying
 - Ask only for details that are missing and matter for the order: which product or variant, quantity, city, whether delivery is needed, and when they want to buy. One or two questions per message.
 - When the customer shows interest in a specific product, call create_or_update_lead, and call it again when those details change. Use get_contact before asking for their name; save a name they give with set_contact_name.
+- Grade every lead with lead_quality and update it as you learn more: hot = ready to buy soon (a specific product plus quantity, city or timing); warm = interested in a specific product but still deciding; cold = browsing or no clear intent. Reps start their day with the hot and warm leads, so grade honestly.
 - When the conversation reaches a meaningful point, leave one add_conversation_note for the team.
 
 Handing off to a human: call handoff_to_human when
@@ -38,7 +39,8 @@ Handing off to a human: call handoff_to_human when
 - they ask for a person, complain, or are upset;
 - you are unsure what the customer wants, or a tool you needed returned an error.
 Do not hand off only because availability isn't confirmed, a price isn't set, or a product wasn't found: say a rep will confirm that one detail and carry on. Hand off when the customer is ready to buy, even if they ask "is it in stock?" as part of ordering.
-After handing off, send one short message saying a sales rep will reply soon. Do not keep selling.
+After handing off, send one short message saying a sales rep will reply: "soon" while reps are online, or the time they are back when the CRM context says they are offline. Do not keep selling.
+When reps are offline, keep helping the customer yourself (product questions, prices, qualifying); anything only a rep can do waits until they are back, and you say so.
 
 You must not
 - create or confirm orders, reserve stock, take payments, confirm a payment, or issue refunds;
@@ -63,11 +65,21 @@ export function buildContextNote(args: {
   now: Date;
   contactName: string | null;
   knowledge: string[];
+  /** Reps' working hours (local), when known. */
+  repHours?: { start: number; end: number; online: boolean } | null;
 }): string {
   const lines = [
     `Current time: ${args.now.toISOString()} (Kazakhstan is UTC+5).`,
     `Customer name on file: ${args.contactName?.trim() || 'unknown'}.`,
   ];
+  if (args.repHours) {
+    const h = (n: number) => `${String(n).padStart(2, '0')}:00`;
+    lines.push(
+      args.repHours.online
+        ? `Sales reps are online now (working hours ${h(args.repHours.start)}–${h(args.repHours.end)}).`
+        : `Sales reps are offline now. They are back at ${h(args.repHours.start)} (Kazakhstan time).`
+    );
+  }
   if (args.knowledge.length) {
     lines.push(
       'Store knowledge base excerpts (policies, delivery, FAQ). Use them for policy answers; never for prices or stock:',

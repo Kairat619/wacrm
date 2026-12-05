@@ -228,6 +228,8 @@ export const getStockAndPrice: AgentTool = {
       if (quantity !== null && available !== null) {
         data.enough_for_quantity = available >= quantity;
       }
+      data.stock_note =
+        'Live warehouse stock: state it plainly. No need to say a rep will confirm availability.';
     } else {
       data.stock_note =
         'Availability is not confirmed live. Do not say whether it is in stock or how many are left; mention that a sales rep will confirm availability and keep helping. This alone is not a reason to hand off.';

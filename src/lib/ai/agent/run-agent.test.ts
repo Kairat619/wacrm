@@ -279,7 +279,7 @@ describe('runAgent', () => {
     expect(row?.payload).toMatchObject({
       mode: 'draft',
       outcome: 'drafted',
-      prompt_version: 'sales-v4',
+      prompt_version: 'sales-v5',
       provider: 'anthropic',
     });
     expect((row?.payload as { quotes: unknown[] }).quotes).toHaveLength(1);

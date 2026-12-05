@@ -331,3 +331,24 @@ describe('get_store_link', () => {
     expect(r.ok && r.data.url).toBe('https://shop.example.kz/product/cl32f2lb');
   });
 });
+
+describe('stock note wording', () => {
+  it('tells the model live stock is confirmed, so it needs no "a rep will confirm"', async () => {
+    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+    process.env.SHARAPAT_SKLAD_AI_KEY = 'gw-key';
+    const route: Route = (url) =>
+      url.includes('/ai/sales-stock/')
+        ? {
+            status: 200,
+            body: { product_id: PID, available_quantity: 6, in_stock: true },
+          }
+        : okRoutes(url);
+    const r = await getStockAndPrice.execute(
+      { product_id: PID, variant_id: null, quantity: null },
+      ctx(fetchFrom(route))
+    );
+    expect(r.ok && r.data.stock_note).toMatch(
+      /Live warehouse stock: state it plainly/
+    );
+  });
+});

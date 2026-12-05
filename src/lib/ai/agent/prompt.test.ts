@@ -10,8 +10,8 @@ import { handoffToHuman } from '@/lib/ai/tools/crm-tools';
 describe('sales prompt (v4)', () => {
   const prompt = buildAgentSystemPrompt(null);
 
-  it('is version sales-v4', () => {
-    expect(PROMPT_VERSION).toBe('sales-v4');
+  it('is version sales-v5', () => {
+    expect(PROMPT_VERSION).toBe('sales-v5');
   });
 
   it('tells the model unconfirmed stock is not a reason to hand off', () => {
@@ -65,5 +65,20 @@ describe('night shift context (v4)', () => {
       })
     ).toContain('Sales reps are online now (working hours 10:00–22:00)');
     expect(buildContextNote(base)).not.toContain('Sales reps');
+  });
+});
+
+describe('earlier messages and confirmed stock (v5)', () => {
+  const prompt = buildAgentSystemPrompt(null);
+
+  it('never lets the model comment on or apologise for earlier replies', () => {
+    expect(prompt).toContain(
+      'Never comment on them, correct them, apologise for them'
+    );
+    expect(prompt).toContain('check it again with get_stock_and_price first');
+  });
+
+  it('states confirmed stock plainly', () => {
+    expect(prompt).toContain("don't add that a rep will confirm availability");
   });
 });

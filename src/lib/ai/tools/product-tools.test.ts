@@ -76,6 +76,8 @@ beforeEach(() => {
   delete process.env.SHARAPAT_STOCK_IS_LIVE;
   delete process.env.SHARAPAT_STORE_PRODUCT_URL;
   delete process.env.SHARAPAT_CATALOG_URL;
+  delete process.env.SHARAPAT_SKLAD_AI_KEY;
+  delete process.env.SHARAPAT_SKLAD_AI_URL;
 });
 
 afterEach(() => {
@@ -133,36 +135,6 @@ describe('get_stock_and_price', () => {
     });
   });
 
-  it('includes stock and quantity check when SHARAPAT_STOCK_IS_LIVE=true', async () => {
-    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
-    const r = await getStockAndPrice.execute(
-      { ...input, quantity: 5 },
-      ctx(fetchFrom(okRoutes))
-    );
-    expect(r.ok && r.data).toMatchObject({
-      stock_quotable: true,
-      in_stock: true,
-      available_quantity: 3,
-      enough_for_quantity: false,
-    });
-  });
-
-  it('reports zero stock as out of stock when live', async () => {
-    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
-    const zero: Route = (url) =>
-      url.endsWith('/stock')
-        ? {
-            status: 200,
-            body: { product_id: PID, available_quantity: 0, in_stock: false },
-          }
-        : okRoutes(url);
-    const r = await getStockAndPrice.execute(input, ctx(fetchFrom(zero)));
-    expect(r.ok && r.data).toMatchObject({
-      in_stock: false,
-      available_quantity: 0,
-    });
-  });
-
   it('never marks a missing price as quotable', async () => {
     const noPrice: Route = (url) =>
       url.endsWith(`/products/${PID}`)
@@ -188,68 +160,138 @@ describe('get_stock_and_price', () => {
     expect(!bad.ok && bad.error.code).toBe('invalid_input');
   });
 
-  it('refuses to quote when the store fails, and records no quote', async () => {
+  describe('with live SharapatSKLAD stock', () => {
+    const skladStock =
+      (body: unknown, status = 200): Route =>
+      (url) =>
+        url.includes('/ai/sales-stock/') ? { status, body } : okRoutes(url);
+    const live = () => {
+      process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+      process.env.SHARAPAT_SKLAD_AI_KEY = 'gw-key';
+      process.env.SHARAPAT_SKLAD_AI_URL = 'https://sklad.test/api/';
+    };
+
+    it('quotes stock summed over the sales locations, with the gateway key', async () => {
+      live();
+      const f = fetchFrom(
+        skladStock({
+          product_id: PID,
+          sku: 'CL32F2LB',
+          available_quantity: 6,
+          in_stock: true,
+          by_location: [],
+        })
+      );
+      const c = ctx(f);
+      const r = await getStockAndPrice.execute({ ...input, quantity: 8 }, c);
+      expect(r.ok && r.data).toMatchObject({
+        price: 45000,
+        stock_quotable: true,
+        in_stock: true,
+        available_quantity: 6,
+        enough_for_quantity: false,
+      });
+      const calls = (
+        f as unknown as { mock: { calls: [string, RequestInit][] } }
+      ).mock.calls;
+      const call = calls.find(([u]) => String(u).includes('/ai/sales-stock/'));
+      expect(String(call?.[0])).toBe(
+        `https://sklad.test/api/ai/sales-stock/${PID}`
+      );
+      expect(
+        (call?.[1].headers as Record<string, string>)['X-AI-Gateway-Key']
+      ).toBe('gw-key');
+      expect(c.state.quotes[0]).toMatchObject({
+        source: 'sharapatsklad',
+        stockQuotable: true,
+      });
+    });
+
+    it('reports zero as out of stock', async () => {
+      live();
+      const r = await getStockAndPrice.execute(
+        input,
+        ctx(
+          fetchFrom(
+            skladStock({
+              product_id: PID,
+              available_quantity: 0,
+              in_stock: false,
+            })
+          )
+        )
+      );
+      expect(r.ok && r.data).toMatchObject({
+        in_stock: false,
+        available_quantity: 0,
+      });
+    });
+
+    it('still quotes the price, but not stock, when SharapatSKLAD fails', async () => {
+      live();
+      for (const status of [401, 503, 500]) {
+        const r = await getStockAndPrice.execute(
+          input,
+          ctx(fetchFrom(skladStock({}, status)))
+        );
+        expect(r.ok && r.data).toMatchObject({
+          price: 45000,
+          price_quotable: true,
+          stock_quotable: false,
+        });
+        expect(r.ok && r.data).not.toHaveProperty('available_quantity');
+      }
+    });
+
+    it('needs both the switch and the key', async () => {
+      process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
+      const r = await getStockAndPrice.execute(input, ctx(fetchFrom(okRoutes)));
+      expect(r.ok && r.data).toMatchObject({ stock_quotable: false });
+    });
+
+    it('never attributes product stock to a variant, and rejects unknown variants', async () => {
+      live();
+      const withVariant: Route = (url) =>
+        url.endsWith(`/products/${PID}`)
+          ? {
+              status: 200,
+              body: product({
+                variants: [
+                  { id: VID, name: '40 л', sku: 'CL40', price: 52000 },
+                ],
+              }),
+            }
+          : skladStock({
+              product_id: PID,
+              available_quantity: 6,
+              in_stock: true,
+            })(url);
+      const r = await getStockAndPrice.execute(
+        { ...input, variant_id: VID },
+        ctx(fetchFrom(withVariant))
+      );
+      expect(r.ok && r.data).toMatchObject({
+        sku: 'CL40',
+        price: 52000,
+        stock_quotable: false,
+      });
+      const unknown = await getStockAndPrice.execute(
+        { ...input, variant_id: 'nope' },
+        ctx(fetchFrom(withVariant))
+      );
+      expect(!unknown.ok && unknown.error.code).toBe('not_found');
+    });
+  });
+
+  it('refuses to quote when the store itself fails, and records no quote', async () => {
     const c = ctx(
       fetchFrom((url) =>
-        url.endsWith('/stock') ? { status: 503 } : okRoutes(url)
+        url.endsWith(`/products/${PID}`) ? { status: 503 } : okRoutes(url)
       )
     );
     const r = await getStockAndPrice.execute(input, c);
     expect(!r.ok && r.error.code).toBe('live_data_unavailable');
     expect(c.state.quotes).toHaveLength(0);
-  });
-
-  it('uses variant price and variant stock, and rejects unknown variants', async () => {
-    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
-    const withVariant: Route = (url) =>
-      url.endsWith(`/products/${PID}`)
-        ? {
-            status: 200,
-            body: product({
-              variants: [
-                {
-                  id: VID,
-                  name: '40 л',
-                  sku: 'CL40',
-                  price: 52000,
-                  available_quantity: 1,
-                  in_stock: true,
-                },
-              ],
-            }),
-          }
-        : okRoutes(url);
-    const r = await getStockAndPrice.execute(
-      { ...input, variant_id: VID },
-      ctx(fetchFrom(withVariant))
-    );
-    expect(r.ok && r.data).toMatchObject({
-      sku: 'CL40',
-      price: 52000,
-      available_quantity: 1,
-    });
-
-    const unknown = await getStockAndPrice.execute(
-      { ...input, variant_id: 'nope' },
-      ctx(fetchFrom(withVariant))
-    );
-    expect(!unknown.ok && unknown.error.code).toBe('not_found');
-  });
-
-  it('does not attribute product-level stock to a variant without its own count', async () => {
-    process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
-    const bare: Route = (url) =>
-      url.endsWith(`/products/${PID}`)
-        ? {
-            status: 200,
-            body: product({ variants: [{ id: VID, name: 'red' }] }),
-          }
-        : okRoutes(url);
-    const r = await getStockAndPrice.execute(
-      { ...input, variant_id: VID },
-      ctx(fetchFrom(bare))
-    );
-    expect(r.ok && r.data).toMatchObject({ stock_quotable: false });
   });
 });
 

@@ -61,6 +61,7 @@ const leadInput = {
   delivery_needed: true,
   purchase_timing: null,
   notes: null,
+  lead_quality: 'hot' as const,
 };
 
 describe('leadValue', () => {
@@ -99,7 +100,9 @@ describe('leadValue', () => {
     });
     c.state.quotes.push(q('p1', 45000));
     await createOrUpdateLead.execute({ ...leadInput, product_ids: ['p1'] }, c);
-    expect(writes(queries)[0].payload).toMatchObject({ value: 90000 });
+    expect(
+      writes(queries).find((w) => w.table === 'deals')?.payload
+    ).toMatchObject({ value: 90000 });
   });
 });
 
@@ -129,7 +132,7 @@ describe('create_or_update_lead', () => {
     });
     const r = await createOrUpdateLead.execute(leadInput, c);
     expect(r).toEqual({ ok: true, data: { lead_id: 'deal-1', created: true } });
-    const insert = writes(queries)[0];
+    const insert = writes(queries).find((w) => w.table === 'deals')!;
     expect(insert.payload).toMatchObject({
       account_id: 'acc',
       pipeline_id: 'pipe',
@@ -164,7 +167,7 @@ describe('create_or_update_lead', () => {
       ok: true,
       data: { lead_id: 'deal-1', created: false },
     });
-    const w = writes(queries);
+    const w = writes(queries).filter((x) => x.table === 'deals');
     expect(w).toHaveLength(1);
     expect(w[0].op).toBe('update');
     expect(
@@ -453,5 +456,36 @@ describe('handoff_to_human', () => {
     expect(writes(queries)[0].payload).toMatchObject({
       assigned_agent_id: 'b',
     });
+  });
+});
+
+describe('lead quality (night-shift triage)', () => {
+  it('saves the verdict and a one-line summary for the morning handover', async () => {
+    const { c, queries } = ctx((q) =>
+      q.table === 'deals' && q.op === 'select'
+        ? { data: [] }
+        : q.table === 'deals'
+          ? { data: { id: 'deal-1' } }
+          : {}
+    );
+    await createOrUpdateLead.execute({ ...leadInput, lead_quality: 'warm' }, c);
+    const triage = writes(queries).find((w) => w.table === 'ai_lead_triage');
+    expect(triage?.payload).toMatchObject({
+      conversation_id: 'conv',
+      account_id: 'acc',
+      quality: 'warm',
+    });
+    const summary = (triage?.payload as { summary: string }).summary;
+    expect(summary).toContain('Lead quality: warm');
+    expect(summary).toContain('City: Алматы');
+    expect(summary).not.toContain('[AI lead summary]');
+  });
+
+  it('saves nothing in dry-run mode', async () => {
+    const { c, queries } = ctx(() => ({ data: [] }), { allowWrites: false });
+    await createOrUpdateLead.execute(leadInput, c);
+    expect(writes(queries).some((w) => w.table === 'ai_lead_triage')).toBe(
+      false
+    );
   });
 });

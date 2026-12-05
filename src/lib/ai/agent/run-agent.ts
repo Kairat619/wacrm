@@ -14,6 +14,7 @@ import { executeToolCall, toolDefinitions } from '@/lib/ai/tools/registry';
 import { newRunState, type ToolContext } from '@/lib/ai/tools/types';
 import { agentLimits, DEFAULT_AGENT_MODEL, turnCostUsd } from './model-config';
 import { unverifiedAmounts } from './price-guard';
+import { isBusinessHours } from './rollout';
 import {
   buildAgentSystemPrompt,
   buildContextNote,
@@ -328,6 +329,15 @@ export async function runAgent(
         now: now(),
         contactName: name,
         knowledge,
+        repHours: {
+          start: input.settings.live.businessHoursStart,
+          end: input.settings.live.businessHoursEnd,
+          online: isBusinessHours(
+            now(),
+            input.settings.live.businessHoursStart,
+            input.settings.live.businessHoursEnd
+          ),
+        },
       }),
       history,
       tools: toolDefinitions(),

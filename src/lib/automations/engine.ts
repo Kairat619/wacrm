@@ -24,7 +24,7 @@ import {
   rotationPool,
   type RotationMember,
 } from './round-robin'
-import { seatToSkipInRotation } from '@/lib/ai/agent/seat'
+import { seatRotation } from '@/lib/ai/agent/seat'
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write'
 import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
 import { engineSendText, engineSendTemplate, engineSendInteractive } from './meta-send'
@@ -867,17 +867,23 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
       const cfg = step.step_config as AssignConversationStepConfig
       if (!args.contactId) throw new Error(tErr('needsContact', { step: 'assign_conversation' }))
       let agentId = cfg.agent_id
-      if (cfg.mode === 'round_robin') {
+      // The AI's own seat (Aigul): while it can answer live (the night
+      // shift) it takes every new chat; otherwise it sits out of the
+      // rotation so no customer is assigned to an AI that won't reply.
+      const seat =
+        cfg.mode === 'round_robin'
+          ? await seatRotation(db, args.automation.account_id)
+          : { skip: null, takeAll: null }
+      if (seat.takeAll) {
+        agentId = seat.takeAll
+      } else if (cfg.mode === 'round_robin') {
         // `account_role` is the membership role; `profiles.role` is a legacy
         // column left over from before 017 and is not populated.
         const { data: profiles } = await db
           .from('profiles')
           .select('user_id, account_role')
           .eq('account_id', args.automation.account_id)
-        // The AI's own seat (Aigul) takes chats only while it can answer
-        // them live; otherwise it sits out of the rotation so no customer
-        // is assigned to an AI that won't reply. Null = rotate as usual.
-        const skipSeat = await seatToSkipInRotation(db, args.automation.account_id)
+        const skipSeat = seat.skip
         const members = ((profiles ?? []) as {
           user_id: string
           account_role: RotationMember['role']

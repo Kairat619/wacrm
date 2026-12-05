@@ -193,6 +193,7 @@ describe('runAgent with CRM writes on', () => {
               delivery_needed: true,
               purchase_timing: null,
               notes: null,
+              lead_quality: 'warm',
             },
           },
         ],
@@ -278,7 +279,7 @@ describe('runAgent', () => {
     expect(row?.payload).toMatchObject({
       mode: 'draft',
       outcome: 'drafted',
-      prompt_version: 'sales-v3',
+      prompt_version: 'sales-v4',
       provider: 'anthropic',
     });
     expect((row?.payload as { quotes: unknown[] }).quotes).toHaveLength(1);

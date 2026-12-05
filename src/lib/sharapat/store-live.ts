@@ -4,9 +4,10 @@
  * Unlike `searchCatalog`, nothing here is cached: a quote must come from a
  * request made during the agent run.
  *
- * Whether `/stock` reflects the warehouse in real time is not confirmed
- * yet, so `stockIsLive()` defaults to false and the agent is told not to
- * state availability until SHARAPAT_STOCK_IS_LIVE=true.
+ * Live stock comes from SharapatSKLAD instead (`fetchSalesStock`): the
+ * store's `/stock` only counts the empty online-store location. Stock is
+ * stated to customers only when SHARAPAT_STOCK_IS_LIVE=true *and* the
+ * SharapatSKLAD key is configured (`stockIsLive()`).
  */
 import { catalogBaseUrl } from './catalog';
 
@@ -21,8 +22,95 @@ export function isProductId(value: string): boolean {
   return UUID_RE.test(value);
 }
 
+export const DEFAULT_SKLAD_AI_URL =
+  'https://sharapatsklad-production.up.railway.app/api';
+
+/**
+ * The SharapatSKLAD AI gateway (`/api/ai/*`): base URL and the shared
+ * `X-AI-Gateway-Key`. Null when the key isn't set (server-side only;
+ * never sent to a browser).
+ */
+export function skladAiConfig(): { baseUrl: string; key: string } | null {
+  const key = process.env.SHARAPAT_SKLAD_AI_KEY?.trim();
+  if (!key) return null;
+  const baseUrl = (
+    process.env.SHARAPAT_SKLAD_AI_URL?.trim() || DEFAULT_SKLAD_AI_URL
+  ).replace(/\/+$/, '');
+  return { baseUrl, key };
+}
+
+/** Stock may be told to customers: switched on and SharapatSKLAD keyed. */
 export function stockIsLive(): boolean {
-  return process.env.SHARAPAT_STOCK_IS_LIVE === 'true';
+  return (
+    process.env.SHARAPAT_STOCK_IS_LIVE === 'true' && skladAiConfig() !== null
+  );
+}
+
+export interface SalesStock {
+  productId: string;
+  sku: string;
+  availableQuantity: number | null;
+  inStock: boolean | null;
+  byLocation: { code: string; name: string; available: number | null }[];
+}
+
+/**
+ * Sellable stock from SharapatSKLAD (`GET /api/ai/sales-stock/{id}`):
+ * Сату қойма + Орталық СКЛАД, available = quantity − reserved, summed.
+ * 401 (bad/unset key) and 503 (no sales locations matched) are config
+ * problems and surface as StoreUnavailableError, never as "0 in stock".
+ */
+export async function fetchSalesStock(
+  productId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<SalesStock> {
+  const cfg = skladAiConfig();
+  if (!cfg) throw new StoreUnavailableError('SharapatSKLAD key is not set');
+  let res: Response;
+  try {
+    res = await fetchImpl(
+      `${cfg.baseUrl}/ai/sales-stock/${encodeURIComponent(productId)}`,
+      {
+        headers: { Accept: 'application/json', 'X-AI-Gateway-Key': cfg.key },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        cache: 'no-store',
+      }
+    );
+  } catch (err) {
+    throw new StoreUnavailableError(
+      `SharapatSKLAD request failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (res.status === 404 || res.status === 422) {
+    throw new StoreNotFoundError(`SharapatSKLAD responded ${res.status}`);
+  }
+  if (!res.ok) {
+    throw new StoreUnavailableError(`SharapatSKLAD responded ${res.status}`);
+  }
+  let raw: unknown;
+  try {
+    raw = await res.json();
+  } catch {
+    throw new StoreUnavailableError('SharapatSKLAD returned invalid JSON');
+  }
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const available = num(r.available_quantity);
+  if (available === null) {
+    throw new StoreUnavailableError('SharapatSKLAD returned no quantity');
+  }
+  return {
+    productId: str(r.product_id) || productId,
+    sku: str(r.sku),
+    availableQuantity: available,
+    inStock: bool(r.in_stock) ?? available > 0,
+    byLocation: Array.isArray(r.by_location)
+      ? (r.by_location as Record<string, unknown>[]).map((l) => ({
+          code: str(l.code),
+          name: str(l.name),
+          available: num(l.available),
+        }))
+      : [],
+  };
 }
 
 export interface StoreVariant {

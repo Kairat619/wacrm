@@ -108,23 +108,42 @@ export async function loadSeat(
   };
 }
 
+export interface SeatRotation {
+  /** Leave this user out of the rotation (the seat is closed). */
+  skip: string | null;
+  /** Give every new chat to this user (the seat is open: night shift). */
+  takeAll: string | null;
+}
+
 /**
- * For the automations engine's round-robin: the user id to leave out of
- * the rotation right now, or null to rotate as usual (no seat, or the
- * seat is open). Never throws.
+ * For the automations engine's round-robin. While the seat is open (live
+ * sending on, account live, outside reps' hours) the AI takes every new
+ * chat; while it is closed it sits out of the rotation. No seat: rotate
+ * as usual. Never throws.
  */
+export async function seatRotation(
+  db: SupabaseClient,
+  accountId: string,
+  now: Date = new Date()
+): Promise<SeatRotation> {
+  try {
+    const seat = await loadSeat(db, accountId);
+    if (!seat) return { skip: null, takeAll: null };
+    return seatOpen(seat, now, aiAgentSendEnabled())
+      ? { skip: null, takeAll: seat.userId }
+      : { skip: seat.userId, takeAll: null };
+  } catch {
+    return { skip: null, takeAll: null };
+  }
+}
+
+/** The user to leave out of round-robin right now, or null. */
 export async function seatToSkipInRotation(
   db: SupabaseClient,
   accountId: string,
   now: Date = new Date()
 ): Promise<string | null> {
-  try {
-    const seat = await loadSeat(db, accountId);
-    if (!seat) return null;
-    return seatOpen(seat, now, aiAgentSendEnabled()) ? null : seat.userId;
-  } catch {
-    return null;
-  }
+  return (await seatRotation(db, accountId, now)).skip;
 }
 
 /**
@@ -182,6 +201,15 @@ export interface ReleaseArgs {
   reason: string;
   /** The AI's draft, if any, so the rep can start from it. */
   draftText?: string | null;
+  /**
+   * Explicit target: a user id, or null for the shared inbox. Omitted:
+   * resolved by the account's handoff policy.
+   */
+  assignTo?: string | null;
+  /** Inbox banner text; defaults to "couldn't reply automatically". */
+  banner?: string;
+  /** Extra lines for the contact note (e.g. the AI's lead summary). */
+  noteLines?: string[];
 }
 
 /**
@@ -195,13 +223,20 @@ export async function releaseSeatChat(
   db: SupabaseClient,
   args: ReleaseArgs
 ): Promise<string | null | undefined> {
-  const human = await resolveHumanAssignee(db, {
-    accountId: args.accountId,
-    policy: args.policy,
-    handoffAgentId: args.handoffAgentId,
-    aiSeatUserId: args.seatUserId,
-  });
-  const summary = `🤖 Aigul couldn't reply automatically (${args.reason}). Please reply.`;
+  const human =
+    args.assignTo !== undefined
+      ? args.assignTo === args.seatUserId
+        ? null
+        : args.assignTo
+      : await resolveHumanAssignee(db, {
+          accountId: args.accountId,
+          policy: args.policy,
+          handoffAgentId: args.handoffAgentId,
+          aiSeatUserId: args.seatUserId,
+        });
+  const summary =
+    args.banner ??
+    `🤖 Aigul couldn't reply automatically (${args.reason}). Please reply.`;
   const { data, error } = await db
     .from('conversations')
     .update({ assigned_agent_id: human, ai_handoff_summary: summary })
@@ -214,6 +249,7 @@ export async function releaseSeatChat(
 
   const note = [
     `🤖 Aigul handed this chat to the team: ${args.reason}.`,
+    ...(args.noteLines ?? []),
     args.draftText?.trim()
       ? `AI draft (not sent): ${args.draftText.trim()}`
       : '',
@@ -295,4 +331,123 @@ export async function sweepSeatChats(
     }
   }
   return released;
+}
+
+type TriageQuality = 'hot' | 'warm' | 'cold';
+const RANK: Record<TriageQuality, number> = { hot: 0, warm: 1, cold: 2 };
+
+/**
+ * Morning handover: whenever the seat is closed (reps' hours have begun,
+ * or live sending was switched off), hand every chat still on the seat to
+ * the team by the AI's verdict (migration 077): hot and warm leads to reps
+ * by the account's handoff policy, hot first; cold or ungraded chats to
+ * the shared inbox. Each gets a banner and a contact note with the AI's
+ * summary. Runs on the worker, independent of AI_AGENT_ENABLED. Returns
+ * how many chats were handed over.
+ */
+export async function handOverSeatChats(
+  db: SupabaseClient,
+  now: Date = new Date(),
+  batch = 100
+): Promise<number> {
+  const { data: seats, error } = await db
+    .from('ai_agent_settings')
+    .select(
+      'account_id, ai_seat_user_id, assignment_policy, agent_mode, live_schedule, business_hours_start, business_hours_end'
+    )
+    .not('ai_seat_user_id', 'is', null);
+  if (error) {
+    if (!MISSING.has(error.code ?? '')) {
+      console.warn('[ai seat] handover lookup failed:', error.message);
+    }
+    return 0;
+  }
+  let moved = 0;
+  for (const s of (seats ?? []) as {
+    account_id: string;
+    ai_seat_user_id: string;
+    assignment_policy: AssignmentPolicy;
+    agent_mode: string;
+    live_schedule: 'always' | 'after_hours' | null;
+    business_hours_start: number | null;
+    business_hours_end: number | null;
+  }[]) {
+    const seat: SeatInfo = {
+      userId: s.ai_seat_user_id,
+      mode: s.agent_mode,
+      schedule: s.live_schedule === 'always' ? 'always' : 'after_hours',
+      businessHoursStart: s.business_hours_start ?? 9,
+      businessHoursEnd: s.business_hours_end ?? 19,
+    };
+    if (seatOpen(seat, now, aiAgentSendEnabled())) continue;
+
+    const { data: convs } = await db
+      .from('conversations')
+      .select('id, contact_id')
+      .eq('account_id', s.account_id)
+      .eq('assigned_agent_id', seat.userId)
+      .limit(batch);
+    const list = (convs ?? []) as { id: string; contact_id: string }[];
+    if (list.length === 0) continue;
+
+    const { data: triage } = await db
+      .from('ai_lead_triage')
+      .select('conversation_id, quality, summary')
+      .in(
+        'conversation_id',
+        list.map((c) => c.id)
+      );
+    const verdict = new Map(
+      (
+        (triage ?? []) as {
+          conversation_id: string;
+          quality: TriageQuality;
+          summary: string | null;
+        }[]
+      ).map((t) => [t.conversation_id, t])
+    );
+    const { data: cfg } = await db
+      .from('ai_configs')
+      .select('handoff_agent_id')
+      .eq('account_id', s.account_id)
+      .maybeSingle();
+    const handoffAgentId =
+      (cfg as { handoff_agent_id: string | null } | null)?.handoff_agent_id ??
+      null;
+
+    const ordered = [...list].sort(
+      (a, b) =>
+        RANK[verdict.get(a.id)?.quality ?? 'cold'] -
+        RANK[verdict.get(b.id)?.quality ?? 'cold']
+    );
+    for (const c of ordered) {
+      const v = verdict.get(c.id);
+      const quality: TriageQuality = v?.quality ?? 'cold';
+      const valuable = quality === 'hot' || quality === 'warm';
+      try {
+        const who = await releaseSeatChat(db, {
+          accountId: s.account_id,
+          conversationId: c.id,
+          contactId: c.contact_id,
+          noteUserId: seat.userId,
+          seatUserId: seat.userId,
+          policy: s.assignment_policy,
+          handoffAgentId,
+          // Cold chats go to the shared inbox, not into a rep's rotation.
+          assignTo: valuable ? undefined : null,
+          reason: valuable
+            ? `${quality} lead from the night shift`
+            : 'night-shift chat with no clear buying intent',
+          banner: valuable
+            ? `🌙 Aigul's ${quality} lead from the night: ${v?.summary ?? 'see notes'}`
+            : '🌙 Aigul talked to this customer overnight; no clear buying intent.',
+          noteLines: v?.summary ? [`AI summary: ${v.summary}`] : [],
+        });
+        if (who !== undefined) moved += 1;
+      } catch (err) {
+        console.error('[ai seat] handover failed:', err);
+      }
+    }
+  }
+  return moved;
 }

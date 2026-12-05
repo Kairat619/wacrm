@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { fakeDb, type FakeQuery } from '@/lib/ai/tools/fake-db.test-helper';
 import { chatOwnership } from './jobs';
 import {
+  handOverSeatChats,
   releaseSeatChat,
   resolveHumanAssignee,
   seatOpen,
+  seatRotation,
   seatToSkipInRotation,
   sweepSeatChats,
 } from './seat';
@@ -267,5 +269,161 @@ describe('seatToSkipInRotation', () => {
         'acc'
       )
     ).toBeNull();
+  });
+});
+
+describe('night shift: seatRotation', () => {
+  const settingsRow = (over: Record<string, unknown> = {}) => ({
+    data: {
+      ai_seat_user_id: SEAT,
+      agent_mode: 'live',
+      live_schedule: 'after_hours',
+      business_hours_start: 10,
+      business_hours_end: 22,
+      ...over,
+    },
+  });
+  // 18:00 UTC = 23:00 Almaty (night); 06:00 UTC = 11:00 (reps' hours).
+  const NIGHT = new Date('2026-12-05T18:00:00Z');
+  const DAY = new Date('2026-12-05T06:00:00Z');
+
+  it('gives Aigul every new chat at night, and none during reps’ hours', async () => {
+    process.env.AI_AGENT_ENABLED = 'true';
+    process.env.AI_AGENT_SEND_ENABLED = 'true';
+    expect(
+      await seatRotation(fakeDb(() => settingsRow()).db, 'acc', NIGHT)
+    ).toEqual({
+      skip: null,
+      takeAll: SEAT,
+    });
+    expect(
+      await seatRotation(fakeDb(() => settingsRow()).db, 'acc', DAY)
+    ).toEqual({
+      skip: SEAT,
+      takeAll: null,
+    });
+  });
+
+  it('never takes chats while sending is off or the account is in draft', async () => {
+    expect(
+      await seatRotation(fakeDb(() => settingsRow()).db, 'acc', NIGHT)
+    ).toEqual({
+      skip: SEAT,
+      takeAll: null,
+    });
+    process.env.AI_AGENT_ENABLED = 'true';
+    process.env.AI_AGENT_SEND_ENABLED = 'true';
+    expect(
+      await seatRotation(
+        fakeDb(() => settingsRow({ agent_mode: 'draft' })).db,
+        'acc',
+        NIGHT
+      )
+    ).toEqual({ skip: SEAT, takeAll: null });
+  });
+});
+
+describe('morning handover: handOverSeatChats', () => {
+  const MORNING_ALMATY = new Date('2026-12-05T05:30:00Z'); // 10:30 local
+  const world = (over: (q: FakeQuery) => unknown = () => undefined) =>
+    fakeDb((q) => {
+      const r = over(q);
+      if (r) return r as never;
+      if (q.table === 'ai_agent_settings') {
+        return {
+          data: [
+            {
+              account_id: 'acc',
+              ai_seat_user_id: SEAT,
+              assignment_policy: 'round_robin',
+              agent_mode: 'live',
+              live_schedule: 'after_hours',
+              business_hours_start: 10,
+              business_hours_end: 22,
+            },
+          ],
+        };
+      }
+      if (q.table === 'conversations' && q.op === 'select') {
+        return {
+          data: [
+            { id: 'cold-chat', contact_id: 'k1' },
+            { id: 'hot-chat', contact_id: 'k2' },
+            { id: 'ungraded', contact_id: 'k3' },
+          ],
+        };
+      }
+      if (q.table === 'ai_lead_triage') {
+        return {
+          data: [
+            {
+              conversation_id: 'hot-chat',
+              quality: 'hot',
+              summary: 'Lead quality: hot · Products: S-0662 · City: Алматы',
+            },
+            {
+              conversation_id: 'cold-chat',
+              quality: 'cold',
+              summary: 'just looking',
+            },
+          ],
+        };
+      }
+      if (q.table === 'ai_configs') return { data: { handoff_agent_id: null } };
+      if (q.table === 'profiles') {
+        return {
+          data: [
+            { user_id: SEAT, account_role: 'agent' },
+            { user_id: 'rep-1', account_role: 'agent' },
+          ],
+        };
+      }
+      if (q.table === 'ai_agent_runs') return { count: 0 };
+      if (q.table === 'conversations' && q.op === 'update')
+        return { data: [{ id: q.filters.id }] };
+      return {};
+    });
+
+  it('hands hot/warm leads to reps (hot first) and the rest to the shared inbox', async () => {
+    process.env.AI_AGENT_ENABLED = 'true';
+    process.env.AI_AGENT_SEND_ENABLED = 'true';
+    const { db, queries } = world();
+    expect(await handOverSeatChats(db, MORNING_ALMATY)).toBe(3);
+
+    const moves = queries.filter(
+      (q) => q.table === 'conversations' && q.op === 'update'
+    );
+    expect(moves.map((m) => m.filters.id)).toEqual([
+      'hot-chat',
+      'cold-chat',
+      'ungraded',
+    ]);
+    expect(moves[0].payload).toMatchObject({ assigned_agent_id: 'rep-1' });
+    expect(
+      (moves[0].payload as { ai_handoff_summary: string }).ai_handoff_summary
+    ).toContain(
+      "Aigul's hot lead from the night: Lead quality: hot · Products: S-0662"
+    );
+    expect(moves[1].payload).toMatchObject({ assigned_agent_id: null });
+    expect(moves[2].payload).toMatchObject({ assigned_agent_id: null });
+    // Only chats still on the seat are moved.
+    expect(moves.every((m) => m.filters.assigned_agent_id === SEAT)).toBe(true);
+  });
+
+  it('does nothing at night while the seat is open', async () => {
+    process.env.AI_AGENT_ENABLED = 'true';
+    process.env.AI_AGENT_SEND_ENABLED = 'true';
+    const { db, queries } = world();
+    expect(await handOverSeatChats(db, new Date('2026-12-05T18:00:00Z'))).toBe(
+      0
+    );
+    expect(queries.some((q) => q.table === 'conversations')).toBe(false);
+  });
+
+  it('hands everything over when sending is switched off, even at night', async () => {
+    const { db } = world();
+    expect(await handOverSeatChats(db, new Date('2026-12-05T18:00:00Z'))).toBe(
+      3
+    );
   });
 });

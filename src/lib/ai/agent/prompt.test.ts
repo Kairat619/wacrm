@@ -10,8 +10,8 @@ import { handoffToHuman } from '@/lib/ai/tools/crm-tools';
 describe('sales prompt (v4)', () => {
   const prompt = buildAgentSystemPrompt(null);
 
-  it('is version sales-v5', () => {
-    expect(PROMPT_VERSION).toBe('sales-v5');
+  it('is version sales-v6', () => {
+    expect(PROMPT_VERSION).toBe('sales-v6');
   });
 
   it('tells the model unconfirmed stock is not a reason to hand off', () => {
@@ -80,5 +80,22 @@ describe('earlier messages and confirmed stock (v5)', () => {
 
   it('states confirmed stock plainly', () => {
     expect(prompt).toContain("don't add that a rep will confirm availability");
+  });
+});
+
+describe('prices only from the price tool (v6)', () => {
+  const prompt = buildAgentSystemPrompt(null);
+
+  it('never repeats a price from the customer, the stream or earlier messages', () => {
+    expect(prompt).toContain(
+      'Every price you write must come from get_stock_and_price in this reply'
+    );
+    expect(prompt).toContain('Name such items without a price.');
+  });
+
+  it('hands the price of an uncatalogued stream item to a rep', () => {
+    expect(prompt).toContain(
+      "If a product isn't in the catalog (for example an item shown on a live stream), say a sales rep will confirm its price"
+    );
   });
 });

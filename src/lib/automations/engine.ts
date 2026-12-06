@@ -21,7 +21,13 @@ import type {
 import { supabaseAdmin } from './admin-client'
 import {
   agentForTurn,
+  BACKLOG_WINDOW_MS,
+  overdueCounts,
+  pickRotationAgent,
+  presentMemberIds,
   rotationPool,
+  type BacklogSample,
+  type PresenceSample,
   type RotationMember,
 } from './round-robin'
 import { seatRotation } from '@/lib/ai/agent/seat'
@@ -867,6 +873,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
       const cfg = step.step_config as AssignConversationStepConfig
       if (!args.contactId) throw new Error(tErr('needsContact', { step: 'assign_conversation' }))
       let agentId = cfg.agent_id
+      let rotationNote = ''
       // The AI's own seat (Aigul): while it can answer live (the night
       // shift) it takes every new chat; otherwise it sits out of the
       // rotation so no customer is assigned to an AI that won't reply.
@@ -910,7 +917,22 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
             JSON.stringify([{ step_id: step.id, status: 'success' }]),
           )
         if (turnErr) throw new Error(`round-robin turn lookup failed: ${turnErr.message}`)
-        agentId = agentForTurn(pool, turn ?? 0)
+
+        // Only reps with the CRM open, and not already behind, get new
+        // leads. Any lookup failure falls back to the plain rotation.
+        const load = await rotationLoad(db, args.automation.account_id, pool)
+        if (load) {
+          const pick = pickRotationAgent(pool, turn ?? 0, load.present, load.overdue)
+          agentId = pick.agentId
+          rotationNote =
+            pick.reason === 'nobody_online'
+              ? ' (nobody online: plain rotation)'
+              : ` (${pick.present}/${pool.length} online, ${pick.busy} busy${
+                  pick.reason === 'all_busy' ? ': least behind' : ''
+                })`
+        } else {
+          agentId = agentForTurn(pool, turn ?? 0)
+        }
       }
       if (!agentId) return 'no agent resolved'
       await db
@@ -918,7 +940,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         .update({ assigned_agent_id: agentId })
         .eq('account_id', args.automation.account_id)
         .eq('contact_id', args.contactId)
-      return `assigned to ${agentId}`
+      return `assigned to ${agentId}${rotationNote}`
     }
 
     case 'update_contact_field': {
@@ -1052,6 +1074,48 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
  * manual engine POSTs. Throws if none exists — send steps have
  * no meaningful target without a conversation.
  */
+/**
+ * Who in a round-robin pool has the CRM open, and how many overdue chats
+ * each one has. Null when a lookup fails, so the caller keeps the plain
+ * rotation rather than guessing.
+ */
+async function rotationLoad(
+  db: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
+  pool: string[],
+): Promise<{ present: Set<string>; overdue: Map<string, number> } | null> {
+  const now = Date.now()
+  const [presence, backlog, account] = await Promise.all([
+    db
+      .from('member_presence')
+      .select('user_id, status, last_seen_at')
+      .eq('account_id', accountId)
+      .in('user_id', pool),
+    db
+      .from('conversations')
+      .select('assigned_agent_id, last_inbound_at, last_reply_at')
+      .eq('account_id', accountId)
+      .neq('status', 'closed')
+      .in('assigned_agent_id', pool)
+      .gte('last_inbound_at', new Date(now - BACKLOG_WINDOW_MS).toISOString())
+      .limit(2000),
+    db.from('accounts').select('reply_target_minutes').eq('id', accountId).maybeSingle(),
+  ])
+  if (presence.error || backlog.error) {
+    console.warn(
+      '[automations] round-robin load lookup failed:',
+      presence.error?.message ?? backlog.error?.message,
+    )
+    return null
+  }
+  const target =
+    (account.data as { reply_target_minutes?: number } | null)?.reply_target_minutes ?? 5
+  return {
+    present: presentMemberIds((presence.data ?? []) as PresenceSample[], now),
+    overdue: overdueCounts((backlog.data ?? []) as BacklogSample[], now, target),
+  }
+}
+
 async function resolveConversationId(args: ExecuteArgs): Promise<string> {
   const fromCtx = args.context.conversation_id
   if (fromCtx) {

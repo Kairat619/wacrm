@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetCatalogCacheForTests,
+  catalogBaseUrl,
   formatProductLine,
   searchCatalog,
   toCatalogProduct,
@@ -16,6 +17,10 @@ const item = {
   available_quantity: 0,
   image_url: 'https://img/x.webp',
 };
+
+beforeEach(() => {
+  process.env.SHARAPAT_CATALOG_URL = 'https://store.test/api/';
+});
 
 afterEach(() => {
   __resetCatalogCacheForTests();
@@ -71,7 +76,7 @@ describe('searchCatalog', () => {
     expect(second).toBe(first);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(String((fetchImpl.mock.calls[0] as unknown[])[0])).toBe(
-      'https://sharapatsklad-bff.up.railway.app/api/products?q=S-0122&page_size=8'
+      'https://store.test/api/products?q=S-0122&page_size=8'
     );
   });
 
@@ -81,6 +86,16 @@ describe('searchCatalog', () => {
     expect(await searchCatalog('a', f)).toEqual([]);
     process.env.SHARAPAT_CATALOG_URL = 'off';
     expect(await searchCatalog('abc', f)).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('is off when no catalog URL is set, never falling back to another store', async () => {
+    delete process.env.SHARAPAT_CATALOG_URL;
+    const fetchImpl = vi.fn();
+    expect(catalogBaseUrl()).toBeNull();
+    expect(
+      await searchCatalog('abc', fetchImpl as unknown as typeof fetch)
+    ).toEqual([]);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

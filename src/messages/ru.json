@@ -65,7 +65,7 @@
     "viewer": "Наблюдатель"
   },
   "sidebar": {
-    "brand": "SharapatCRM",
+    "brand": "{appName}",
     "profile": "Профиль",
     "signOut": "Выйти",
     "collapse": "Свернуть боковую панель",
@@ -135,7 +135,7 @@
     "signup": {
       "title": "Создать аккаунт",
       "titleInvite": "Создать аккаунт и присоединиться",
-      "description": "Начните с SharapatCRM",
+      "description": "Начните с {appName}",
       "descriptionInvite": "Подтвердите электронную почту, затем примите приглашение, чтобы присоединиться к команде.",
       "fullNamePlaceholder": "Иван Иванов",
       "emailPlaceholder": "you@example.com",
@@ -2968,7 +2968,7 @@
       "clipboardBlocked": "Clipboard blocked — copy the link manually",
       "whatsappMessage": "Join {accountName} on wacrm using this link (valid for {expiresInDays} days): {url}",
       "createFailed": "Не удалось создать приглашение",
-      "fallbackAccountName": "наш аккаунт SharapatCRM",
+      "fallbackAccountName": "наш аккаунт {appName}",
       "networkError": "Не удалось связаться с сервером. Повторить?"
     },
     "apiKeys": {

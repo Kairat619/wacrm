@@ -16,6 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { MessageSquare, CheckCircle, UsersRound } from "lucide-react";
+import { APP_NAME } from "@/lib/brand";
 
 export default function SignupPage() {
   return (
@@ -143,7 +144,7 @@ function SignupPageInner() {
             <span>{inviteToken ? t("titleInvite") : t("title")}</span>
           </CardTitle>
           <CardDescription className="text-muted-foreground">
-            {inviteToken ? t("descriptionInvite") : t("description")}
+            {inviteToken ? t("descriptionInvite") : t("description", { appName: APP_NAME })}
           </CardDescription>
         </CardHeader>
         <CardContent>

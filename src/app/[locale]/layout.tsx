@@ -9,6 +9,7 @@ import { ThemeProvider } from "@/hooks/use-theme";
 import { ThemedToaster } from "@/components/themed-toaster";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { routing } from "@/i18n/routing";
+import { APP_NAME } from "@/lib/brand";
 import {
   DEFAULT_MODE,
   DEFAULT_THEME,
@@ -30,8 +31,8 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: {
-    default: "SharapatCRM",
-    template: "%s — SharapatCRM",
+    default: APP_NAME,
+    template: `%s — ${APP_NAME}`,
   },
   description: "Self-hostable CRM template for WhatsApp.",
   robots: {

@@ -75,7 +75,7 @@ beforeEach(() => {
   __resetCatalogCacheForTests();
   delete process.env.SHARAPAT_STOCK_IS_LIVE;
   delete process.env.SHARAPAT_STORE_PRODUCT_URL;
-  delete process.env.SHARAPAT_CATALOG_URL;
+  process.env.SHARAPAT_CATALOG_URL = 'https://store.test/api';
   delete process.env.SHARAPAT_SKLAD_AI_KEY;
   delete process.env.SHARAPAT_SKLAD_AI_URL;
 });
@@ -336,6 +336,7 @@ describe('stock note wording', () => {
   it('tells the model live stock is confirmed, so it needs no "a rep will confirm"', async () => {
     process.env.SHARAPAT_STOCK_IS_LIVE = 'true';
     process.env.SHARAPAT_SKLAD_AI_KEY = 'gw-key';
+    process.env.SHARAPAT_SKLAD_AI_URL = 'https://sklad.test/api';
     const route: Route = (url) =>
       url.includes('/ai/sales-stock/')
         ? {

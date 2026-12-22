@@ -22,21 +22,18 @@ export function isProductId(value: string): boolean {
   return UUID_RE.test(value);
 }
 
-export const DEFAULT_SKLAD_AI_URL =
-  'https://sharapatsklad-production.up.railway.app/api';
-
 /**
  * The SharapatSKLAD AI gateway (`/api/ai/*`): base URL and the shared
- * `X-AI-Gateway-Key`. Null when the key isn't set (server-side only;
- * never sent to a browser).
+ * `X-AI-Gateway-Key`. Null unless both SHARAPAT_SKLAD_AI_URL and
+ * SHARAPAT_SKLAD_AI_KEY are set (server-side only; never sent to a
+ * browser). There is no built-in URL, so a deployment never reaches
+ * another company's ERP by default.
  */
 export function skladAiConfig(): { baseUrl: string; key: string } | null {
   const key = process.env.SHARAPAT_SKLAD_AI_KEY?.trim();
-  if (!key) return null;
-  const baseUrl = (
-    process.env.SHARAPAT_SKLAD_AI_URL?.trim() || DEFAULT_SKLAD_AI_URL
-  ).replace(/\/+$/, '');
-  return { baseUrl, key };
+  const url = process.env.SHARAPAT_SKLAD_AI_URL?.trim();
+  if (!key || !url) return null;
+  return { baseUrl: url.replace(/\/+$/, ''), key };
 }
 
 /** Stock may be told to customers: switched on and SharapatSKLAD keyed. */

@@ -65,7 +65,7 @@
     "viewer": "Көруші"
   },
   "sidebar": {
-    "brand": "SharapatCRM",
+    "brand": "{appName}",
     "profile": "Профиль",
     "signOut": "Шығу",
     "collapse": "Бүйір панельді жию",
@@ -135,7 +135,7 @@
     "signup": {
       "title": "Тіркелгі жасау",
       "titleInvite": "Тіркелгі жасау және қосылу",
-      "description": "SharapatCRM-мен бастаңыз",
+      "description": "{appName}-мен бастаңыз",
       "descriptionInvite": "Электрондық поштаңызды растаңыз, содан кейін командыңызға қосылу шақыруын қабылдаңыз.",
       "fullNamePlaceholder": "Әкесінің аты",
       "emailPlaceholder": "siz@мысал.қаз",
@@ -2968,7 +2968,7 @@
       "clipboardBlocked": "Clipboard blocked — copy the link manually",
       "whatsappMessage": "Join {accountName} on wacrm using this link (valid for {expiresInDays} days): {url}",
       "createFailed": "Шақыру жасау мүмкін болмады",
-      "fallbackAccountName": "біздің SharapatCRM аккаунтымыз",
+      "fallbackAccountName": "біздің {appName} аккаунтымыз",
       "networkError": "Серверге қосылу мүмкін болмады. Қайталау керек пе?"
     },
     "apiKeys": {

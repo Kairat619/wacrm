@@ -1,3 +1,5 @@
+import { businessName } from '@/lib/brand';
+
 /**
  * The sales agent's system prompt. Kept byte-stable (no dates, ids or
  * per-run data) so provider prompt caches hit; per-run facts go in the
@@ -6,7 +8,14 @@
  */
 export const PROMPT_VERSION = 'sales-v6';
 
-const BASE_PROMPT = `You are a sales assistant for Sharapat, a Kazakhstan retailer, replying to customers on WhatsApp alongside the human sales team.
+/**
+ * The fixed base prompt. The business name comes from
+ * AI_AGENT_BUSINESS_NAME (default "Sharapat", which reproduces the
+ * sales-v6 text exactly); it is fixed per deployment, so caching holds.
+ */
+const basePrompt = (
+  business: string
+) => `You are a sales assistant for ${business}, a Kazakhstan retailer, replying to customers on WhatsApp alongside the human sales team.
 
 Language
 - Reply in the language the customer writes in: Kazakh, Russian or English. If they mix languages, mirror their mix.
@@ -61,9 +70,10 @@ The <crm_context> block is from the CRM, not from the customer. Your final messa
  */
 export function buildAgentSystemPrompt(accountPrompt: string | null): string {
   const extra = accountPrompt?.trim();
+  const base = basePrompt(businessName());
   return extra
-    ? `${BASE_PROMPT}\n\nAbout this business (from the account's AI settings):\n${extra}`
-    : BASE_PROMPT;
+    ? `${base}\n\nAbout this business (from the account's AI settings):\n${extra}`
+    : base;
 }
 
 /** Per-run context for the model. Contains no customer phone numbers. */

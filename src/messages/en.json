@@ -65,7 +65,7 @@
     "viewer": "Viewer"
   },
   "sidebar": {
-    "brand": "SharapatCRM",
+    "brand": "{appName}",
     "profile": "Profile",
     "signOut": "Sign out",
     "collapse": "Collapse sidebar",
@@ -135,7 +135,7 @@
     "signup": {
       "title": "Create account",
       "titleInvite": "Create account & join",
-      "description": "Get started with SharapatCRM",
+      "description": "Get started with {appName}",
       "descriptionInvite": "Verify your email, then accept the invitation to join your team.",
       "fullNamePlaceholder": "John Doe",
       "emailPlaceholder": "you@example.com",
@@ -2968,7 +2968,7 @@
       "clipboardBlocked": "Clipboard blocked — copy the link manually",
       "whatsappMessage": "Join {accountName} on wacrm using this link (valid for {expiresInDays} days): {url}",
       "createFailed": "Failed to create invitation",
-      "fallbackAccountName": "our SharapatCRM account",
+      "fallbackAccountName": "our {appName} account",
       "networkError": "Could not reach the server. Try again?"
     },
     "apiKeys": {

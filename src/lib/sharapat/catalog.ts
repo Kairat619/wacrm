@@ -4,9 +4,12 @@
  * credentials are involved: this reads the same names, SKUs and prices a
  * customer sees on the site. Used only to draft text for a rep, who
  * always presses Send themselves.
+ *
+ * The storefront is this deployment's own (SHARAPAT_CATALOG_URL). There is
+ * deliberately no built-in default: a deployment that sets none has the
+ * lookup off instead of reading another company's catalog.
  */
 
-export const DEFAULT_CATALOG_URL = 'https://sharapatsklad-bff.up.railway.app/api';
 const TIMEOUT_MS = 8_000;
 const CACHE_MS = 60_000;
 const CACHE_MAX = 200;
@@ -22,11 +25,11 @@ export interface CatalogProduct {
   imageUrl: string | null;
 }
 
-/** Base URL, or null when the lookup is switched off (`SHARAPAT_CATALOG_URL=off`). */
+/** Base URL, or null when the lookup is off (`SHARAPAT_CATALOG_URL` unset or `off`). */
 export function catalogBaseUrl(): string | null {
   const raw = process.env.SHARAPAT_CATALOG_URL?.trim();
-  if (raw === 'off') return null;
-  return (raw || DEFAULT_CATALOG_URL).replace(/\/+$/, '');
+  if (!raw || raw === 'off') return null;
+  return raw.replace(/\/+$/, '');
 }
 
 function num(value: unknown): number | null {

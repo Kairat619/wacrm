@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildAgentSystemPrompt,
   buildContextNote,
@@ -6,6 +7,32 @@ import {
 } from './prompt';
 import { getStockAndPrice } from '@/lib/ai/tools/product-tools';
 import { handoffToHuman } from '@/lib/ai/tools/crm-tools';
+
+describe('business name', () => {
+  afterEach(() => {
+    delete process.env.AI_AGENT_BUSINESS_NAME;
+  });
+
+  it('defaults to the exact sales-v6 text', () => {
+    // SHA-256 of the sales-v6 base prompt as it was before the business
+    // name became configurable. A wording change must bump PROMPT_VERSION.
+    const sha = createHash('sha256')
+      .update(buildAgentSystemPrompt(null))
+      .digest('hex');
+    expect(sha).toBe(
+      '8278fa741a36be5b56adc542f3162e8fd51065a0da43e6eb59af4386f6745b76'
+    );
+  });
+
+  it('names the business from AI_AGENT_BUSINESS_NAME', () => {
+    process.env.AI_AGENT_BUSINESS_NAME = 'Altynozen';
+    const prompt = buildAgentSystemPrompt(null);
+    expect(prompt.startsWith('You are a sales assistant for Altynozen,')).toBe(
+      true
+    );
+    expect(prompt).not.toContain('Sharapat');
+  });
+});
 
 describe('sales prompt (v4)', () => {
   const prompt = buildAgentSystemPrompt(null);

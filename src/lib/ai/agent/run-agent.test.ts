@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeDb, type FakeQuery } from '@/lib/ai/tools/fake-db.test-helper';
 import {
   AgentProviderError,
@@ -159,6 +159,11 @@ const storeFetch = vi.fn(async (url: string | URL | Request) => {
 
 beforeEach(() => {
   delete process.env.SHARAPAT_STOCK_IS_LIVE;
+  process.env.SHARAPAT_CATALOG_URL = 'https://store.test/api';
+});
+
+afterEach(() => {
+  delete process.env.SHARAPAT_CATALOG_URL;
 });
 
 describe('crmWritesAllowed', () => {

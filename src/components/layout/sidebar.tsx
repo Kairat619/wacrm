@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import { usePathname } from "@/i18n/navigation";
 import { Link } from "@/i18n/navigation";
 import { useEffect } from "react";
+import { APP_NAME } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
 import { useTotalUnread } from "@/hooks/use-total-unread";
@@ -211,7 +212,7 @@ export function Sidebar({
               <MessageSquare className="h-4 w-4" />
             </div>
             <span className="truncate text-sm font-semibold text-foreground lg:rail:hidden">
-              {t("sidebar.brand")}
+              {t("sidebar.brand", { appName: APP_NAME })}
             </span>
           </Link>
           <button

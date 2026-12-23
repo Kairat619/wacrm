@@ -22,7 +22,9 @@ const TRANSLATED_LOCALES = ['kk', 'ru'];
 const EN_ONLY_NAMESPACES = [
   'Api',
   'Currency',
+  'Handoff',
   'LibErrors',
+  'Presence',
   'StarterAutomations',
   'StarterFlows',
   'TemplateStatus',

@@ -25,6 +25,19 @@ describe('parseListParams', () => {
     expect(parseListParams(req('?limit=10.9')).limit).toBe(10);
   });
 
+  it('retains at least one row when a positive fractional limit floors to zero', () => {
+    const { limit } = parseListParams(req('?limit=0.5'));
+    const first = {
+      created_at: '2026-01-01T00:00:00Z',
+      id: '11111111-1111-4111-8111-111111111111',
+    };
+    const second = { ...first, id: '22222222-2222-4222-8222-222222222222' };
+    expect(buildPage([first, second], limit)).toEqual({
+      items: [first],
+      nextCursor: encodeCursor(first),
+    });
+  });
+
   it('falls back to default on non-positive / NaN limit', () => {
     expect(parseListParams(req('?limit=0')).limit).toBe(DEFAULT_LIMIT);
     expect(parseListParams(req('?limit=-5')).limit).toBe(DEFAULT_LIMIT);
@@ -78,6 +91,32 @@ describe('encode/decodeCursor round-trip', () => {
       'utf8'
     ).toString('base64url');
     expect(decodeCursor(bad)).toBeNull();
+  });
+
+  it('rejects timestamps Date.parse tolerates but that are not ISO 8601', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    for (const ts of [
+      '1',
+      'Jan 1 2026',
+      '2026-01-01',
+      '2026-01-01T00:00:00Z),or(account_id.neq.0',
+      'Thu, 01 Jan 2026 00:00:00 GMT',
+    ]) {
+      const cursor = Buffer.from(`${ts}|${id}`, 'utf8').toString('base64url');
+      expect(decodeCursor(cursor)).toBeNull();
+    }
+  });
+
+  it('accepts the timestamp shapes Postgres returns', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    for (const ts of [
+      '2026-01-01T00:00:00+00:00',
+      '2026-01-01T00:00:00.123456+00:00',
+      '2026-01-01T00:00:00.123Z',
+    ]) {
+      const cursor = Buffer.from(`${ts}|${id}`, 'utf8').toString('base64url');
+      expect(decodeCursor(cursor)).toEqual({ createdAt: ts, id });
+    }
   });
 });
 

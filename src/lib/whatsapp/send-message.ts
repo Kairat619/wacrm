@@ -325,7 +325,7 @@ export async function sendMessageToConversation(
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
   // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
+  const { data: config, error: configError } = await supabaseAdmin()
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
@@ -343,7 +343,7 @@ export async function sendMessageToConversation(
 
   // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
   if (isLegacyFormat(config.access_token)) {
-    void db
+    void supabaseAdmin()
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })
       .eq('id', config.id)
@@ -449,10 +449,13 @@ export async function sendMessageToConversation(
 
   // Persist-first: the row exists before Meta hears anything, so no send can go
   // unrecorded and a failure survives a reload.
+  // Members can't update messages directly (migration 089), so the lifecycle
+  // runs as the server. The conversation was checked against the account above.
+  const messagesDb = supabaseAdmin();
   let persistedRowId = options.existingRowId ?? null;
   if (!persistedRowId && outboundPersistFirstEnabled()) {
     const begun = await beginOutboundMessage(
-      db,
+      messagesDb,
       messageFields,
       clientRequestId ?? null,
       params
@@ -481,6 +484,7 @@ export async function sendMessageToConversation(
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
+        accountId,
         templateName: templateName!,
         language: sendLanguage,
         template: templateRow ?? undefined,
@@ -495,6 +499,7 @@ export async function sendMessageToConversation(
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
+        accountId,
         kind: messageType as MediaKind,
         link: mediaUrl!,
         caption: contentText || undefined,
@@ -579,7 +584,7 @@ export async function sendMessageToConversation(
     let outbound: OutboundFailureState | null = null;
     if (persistedRowId) {
       const outcome = await failOutboundMessage(
-        db,
+        messagesDb,
         persistedRowId,
         err,
         options.attempts ?? 1
@@ -606,12 +611,13 @@ export async function sendMessageToConversation(
     await db
       .from('contacts')
       .update({ phone: workingPhone })
-      .eq('id', contact.id);
+      .eq('id', contact.id)
+      .eq('account_id', accountId);
   }
 
   let messageRowId: string;
   if (persistedRowId) {
-    await completeOutboundMessage(db, persistedRowId, waMessageId);
+    await completeOutboundMessage(messagesDb, persistedRowId, waMessageId);
     messageRowId = persistedRowId;
   } else {
     const { data: messageRecord, error: msgError } = await db
@@ -649,7 +655,8 @@ export async function sendMessageToConversation(
       last_message_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     })
-    .eq('id', conversationId);
+    .eq('id', conversationId)
+    .eq('account_id', accountId);
 
   // Pause any active Flow run for this contact — the agent stepping in
   // is the strongest "yield, human is here" signal. Best-effort.

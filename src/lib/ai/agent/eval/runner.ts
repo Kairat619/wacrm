@@ -141,7 +141,7 @@ export async function runEval(args: {
     if (!configs.has(accountId)) {
       configs.set(
         accountId,
-        await loadAiConfig(args.db, accountId, { requireActive: false })
+        await loadAiConfig(accountId, { requireActive: false })
       );
     }
     return configs.get(accountId) ?? null;

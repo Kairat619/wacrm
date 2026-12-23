@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { getMediaUrl, downloadMedia, MetaApiError } from '@/lib/whatsapp/meta-api'
+import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
+import { getMediaUrl, openMediaStream, MetaApiError } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
@@ -10,6 +10,7 @@ import { findMediaJob } from '@/lib/media-jobs/queue'
 import { mediaStorageFromEnv } from '@/lib/media-jobs/r2-storage'
 import { logEvent } from '@/lib/observability/log'
 import { mediaJobsEnabled } from '@/lib/reliability/flags'
+import { isMetaMediaId } from '@/lib/whatsapp/meta-media-url'
 
 const t = getT('Api')
 
@@ -20,40 +21,22 @@ export async function GET(
   try {
     const { mediaId } = await params
 
-    if (!mediaId) {
+    if (!mediaId || !isMetaMediaId(mediaId)) {
       return NextResponse.json(
         { error: t('media.idRequired') },
         { status: 400 }
       )
     }
 
-    const supabase = await createClient()
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: t('common.unauthorized') },
-        { status: 401 }
-      )
-    }
+    const session = await getSessionUser()
+    if (!session.ok) return session.response
+    const { supabase, user } = session
 
     const limit = checkRateLimit(`whatsapp-media:${user.id}`, RATE_LIMITS.whatsappMedia)
     if (!limit.success) return rateLimitResponse(limit)
 
-    // Resolve the caller's account_id — whatsapp_config is one-per-
-    // account post-multi-user, so a teammate fetching media for a
-    // conversation in the shared inbox needs the account's config,
-    // not their personal (non-existent) row.
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('account_id')
-      .eq('user_id', user.id)
-      .maybeSingle()
-    const accountId = profile?.account_id as string | undefined
+    // whatsapp_config is per account, not per user.
+    const accountId = await resolveProfileAccountId(supabase, user.id)
     if (!accountId) {
       return NextResponse.json(
         { error: t('common.profileNotLinked') },
@@ -72,7 +55,7 @@ export async function GET(
     }
 
     // Fetch and decrypt WhatsApp config
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
       .select('*')
       .eq('account_id', accountId)
@@ -90,16 +73,15 @@ export async function GET(
     // Get the download URL from Meta
     const mediaInfo = await getMediaUrl({ mediaId, accessToken })
 
-    // Download the binary data
-    const { buffer, contentType } = await downloadMedia({
+    const { stream, contentType, contentLength } = await openMediaStream({
       downloadUrl: mediaInfo.url,
       accessToken,
     })
 
-    return new Response(new Uint8Array(buffer), {
-      status: 200,
-      headers: mediaProxyHeaders(mediaId, contentType || mediaInfo.mimeType),
-    })
+    const headers = new Headers(mediaProxyHeaders(mediaId, contentType || mediaInfo.mimeType))
+    if (contentLength !== null) headers.set('Content-Length', String(contentLength))
+
+    return new Response(stream, { status: 200, headers })
   } catch (error) {
     // Meta deletes inbound media ~30 days after receipt, so a pointer
     // stored before the inbound mirror shipped (issue #466) eventually

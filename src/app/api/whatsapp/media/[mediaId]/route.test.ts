@@ -6,7 +6,8 @@ const h = vi.hoisted(() => ({
   downloadContentType: 'image/jpeg',
   metaMimeType: 'image/jpeg',
   rateLimitOk: true,
-  downloadError: null as Error | null,
+  contentLength: 3 as number | null,
+  openError: null as Error | null,
   metaCalls: 0,
   job: null as { status: string; storage_key: string | null; content_type: string | null } | null,
   object: null as {
@@ -20,7 +21,6 @@ const h = vi.hoisted(() => ({
   storageError: null as Error | null,
 }))
 
-vi.mock('@/lib/flows/admin-client', () => ({ supabaseAdmin: () => ({}) }))
 vi.mock('@/lib/media-jobs/queue', () => ({
   findMediaJob: async () => h.job,
 }))
@@ -69,6 +69,19 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: { access_token: 'enc-token' }, error: null }),
+          maybeSingle: async () => ({ data: { access_token: 'enc-token' }, error: null }),
+        }),
+      }),
+    }),
+  }),
+}))
+
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: (value: string) => `plain-${value}`,
 }))
@@ -90,11 +103,12 @@ vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => ({
       fileSize: 3,
     }
   },
-  downloadMedia: async () => {
-    if (h.downloadError) throw h.downloadError
+  openMediaStream: async () => {
+    if (h.openError) throw h.openError
     return {
-      buffer: Buffer.from('abc'),
+      stream: new Response('abc').body,
       contentType: h.downloadContentType,
+      contentLength: h.contentLength,
     }
   },
 }))
@@ -114,7 +128,8 @@ beforeEach(() => {
   h.downloadContentType = 'image/jpeg'
   h.metaMimeType = 'image/jpeg'
   h.rateLimitOk = true
-  h.downloadError = null
+  h.contentLength = 3
+  h.openError = null
   h.metaCalls = 0
   h.job = null
   h.object = null
@@ -132,6 +147,11 @@ describe('GET /api/whatsapp/media/[mediaId]', () => {
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')
     expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
     expect(await res.text()).toBe('abc')
+  })
+
+  it.each(['me', '123%2F..%2Fme', 'abc'])('rejects the non-numeric media id %s', async (id) => {
+    const res = await call(id)
+    expect(res.status).toBe(400)
   })
 
   it('forces a customer-sent HTML document to download', async () => {
@@ -176,8 +196,30 @@ describe('GET /api/whatsapp/media/[mediaId]', () => {
     expect(res.status).toBe(403)
   })
 
+  it('streams the body and forwards the declared length', async () => {
+    const res = await call()
+    expect(res.body).toBeInstanceOf(ReadableStream)
+    expect(res.headers.get('content-length')).toBe('3')
+    expect(await res.text()).toBe('abc')
+  })
+
+  it('omits Content-Length when Meta did not declare one', async () => {
+    h.contentLength = null
+    const res = await call()
+    expect(res.headers.get('content-length')).toBeNull()
+    expect(await res.text()).toBe('abc')
+  })
+
+  it('returns a generic 500 without the upstream error text', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.openError = new Error('Media exceeds 104857600 bytes')
+    const res = await call()
+    expect(res.status).toBe(500)
+    expect(await res.text()).not.toContain('104857600')
+  })
+
   it('passes Meta throttling through as 429 with Retry-After', async () => {
-    h.downloadError = new MetaApiError('Media download failed: 429', {
+    h.openError = new MetaApiError('Media download failed: 429', {
       httpStatus: 429,
       retryAfterSeconds: 42,
     })
@@ -187,13 +229,13 @@ describe('GET /api/whatsapp/media/[mediaId]', () => {
   })
 
   it('reports media Meta no longer holds as 410', async () => {
-    h.downloadError = new MetaApiError('gone', { httpStatus: 404 })
+    h.openError = new MetaApiError('gone', { httpStatus: 404 })
     const res = await call()
     expect(res.status).toBe(410)
   })
 
   it('does not report an unrelated Meta parameter error as expired', async () => {
-    h.downloadError = new MetaApiError('(#100) Invalid parameter', {
+    h.openError = new MetaApiError('(#100) Invalid parameter', {
       code: 100,
       httpStatus: 400,
     })

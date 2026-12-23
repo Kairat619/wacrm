@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -64,6 +64,8 @@ import {
   templateNamesInMessages,
 } from "@/lib/whatsapp/template-message-view";
 import { contactHandle } from "@/lib/whatsapp/wa-identity";
+import { resolveAssignmentResult } from "@/lib/inbox/assignment";
+import { fetchOlderMessagePage } from "@/lib/inbox/message-history";
 import {
   businessReactionOn,
   withBusinessReaction,
@@ -143,11 +145,11 @@ interface MessageThreadProps {
   onToggleContactPanel?: () => void;
 }
 
-function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>): string {
+function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>, locale: string): string {
   const date = new Date(dateStr);
   if (isToday(date)) return t("today");
   if (isYesterday(date)) return t("yesterday");
-  return format(date, "MMMM d, yyyy");
+  return date.toLocaleDateString(locale, { month: "long", day: "numeric", year: "numeric" });
 }
 
 function groupMessagesByDate(messages: Message[]) {
@@ -204,6 +206,7 @@ export function MessageThread({
   const t = useTranslations("inbox.messageThread");
   const tTimer = useTranslations("inbox.sessionTimer");
   const tQuote = useTranslations("inbox.replyQuote");
+  const locale = useLocale();
 
   const { user, profile, accountRole } = useAuth();
   const costNudges = profile?.beta_features?.includes("cost-nudges") ?? false;
@@ -229,6 +232,7 @@ export function MessageThread({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profilesVersion, setProfilesVersion] = useState(0);
   const [reactions, setReactions] = useState<MessageReaction[]>([]);
   const [sentTemplates, setSentTemplates] = useState<MessageTemplate[]>([]);
   const sentTemplateNames = useMemo(
@@ -326,7 +330,7 @@ export function MessageThread({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [profilesVersion]);
 
   // Who the Assign dropdown offers. Conversations are sales work, so
   // only members carrying the `agent` role are assignable — owners and
@@ -445,14 +449,12 @@ export function MessageThread({
     if (!conversationId || !oldest || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const { data, error } = await createClient()
-        .from("messages")
-        .select("*")
-        .eq("conversation_id", conversationId)
-        .lte("created_at", oldest.created_at)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
+      const { data, error } = await fetchOlderMessagePage(
+        createClient(),
+        conversationId,
+        oldest,
+        MESSAGE_PAGE_SIZE,
+      );
       if (error) {
         console.error("Failed to fetch older messages:", error);
         toast.error(t("loadOlderFailed"));
@@ -798,7 +800,7 @@ export function MessageThread({
           toast.error(t("sendFailed", { reason }));
           onUpdateMessage(tempId, failedSendUpdate(data));
           // The upload never reached the recipient — GC the orphaned
-          // object rather than leaving it in the public bucket forever. A
+          // object rather than leaving it in the bucket forever. A
           // saved row can still be retried, and it needs the file for that.
           if (!data?.message_id) {
             void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
@@ -1127,10 +1129,12 @@ export function MessageThread({
       if (!conversation) return;
 
       const supabase = createClient();
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("conversations")
         .update({ assigned_agent_id: agentId })
-        .eq("id", conversation.id);
+        .eq("id", conversation.id)
+        .select("assigned_agent_id")
+        .single();
 
       if (error) {
         console.error("Failed to update assignment:", error);
@@ -1144,7 +1148,16 @@ export function MessageThread({
         return;
       }
 
-      onAssignChange(conversation.id, agentId);
+      const { assignedAgentId, rejected } = resolveAssignmentResult(
+        agentId,
+        data?.assigned_agent_id,
+      );
+      if (rejected) {
+        toast.error(t("assigneeNoLongerMember"));
+        setProfilesVersion((v) => v + 1);
+      }
+
+      onAssignChange(conversation.id, assignedAgentId);
     },
     [conversation, onAssignChange, t],
   );
@@ -1428,7 +1441,7 @@ export function MessageThread({
                     {/* Date separator */}
                     <div className="mb-4 flex items-center justify-center">
                       <span className="rounded-full bg-muted px-3 py-1 text-[10px] font-medium text-muted-foreground">
-                        {formatDateSeparator(group.date, t)}
+                        {formatDateSeparator(group.date, t, locale)}
                       </span>
                     </div>
                     {/* Messages */}

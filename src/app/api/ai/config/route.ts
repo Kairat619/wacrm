@@ -5,6 +5,7 @@ import {
   toErrorResponse,
 } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { validateAiCredentials } from '@/lib/ai/validate'
 import { embedTexts } from '@/lib/ai/embeddings'
@@ -29,9 +30,9 @@ function bad(message: string) {
  */
 export async function GET() {
   try {
-    const { supabase, accountId } = await getCurrentAccount()
+    const { accountId } = await getCurrentAccount()
 
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin()
       .from('ai_configs')
       // `api_key` is selected only to derive `has_key` — it is stripped
       // out below and never returned to the client.
@@ -55,7 +56,7 @@ export async function GET() {
     const { api_key, embeddings_api_key, ...safe } = data
     // The voice-transcription key (migration 075) is read on its own so a
     // missing column can never break this page; only its presence is sent.
-    const { data: transcription } = await supabase
+    const { data: transcription } = await supabaseAdmin()
       .from('ai_configs')
       .select('transcription_api_key')
       .eq('account_id', accountId)
@@ -153,7 +154,7 @@ export async function POST(request: Request) {
     const clearTranscriptionKey = body.transcription_api_key === null
 
     // Reuse the stored key when the form didn't send a fresh one.
-    const { data: existing } = await supabase
+    const { data: existing } = await supabaseAdmin()
       .from('ai_configs')
       .select('id, provider, model, base_url, api_key')
       .eq('account_id', accountId)
@@ -280,7 +281,7 @@ export async function POST(request: Request) {
     }
 
     if (existing) {
-      const { error: upErr } = await supabase
+      const { error: upErr } = await supabaseAdmin()
         .from('ai_configs')
         .update(encryptedKey ? { ...shared, api_key: encryptedKey } : shared)
         .eq('account_id', accountId)
@@ -292,7 +293,7 @@ export async function POST(request: Request) {
         )
       }
     } else {
-      const { error: insErr } = await supabase.from('ai_configs').insert({
+      const { error: insErr } = await supabaseAdmin().from('ai_configs').insert({
         account_id: accountId,
         created_by: userId,
         api_key: encryptedKey, // guaranteed non-null: rawKey required when no existing row

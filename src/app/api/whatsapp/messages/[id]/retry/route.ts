@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { resendClaimedMessage } from '@/lib/whatsapp/outbound-retry'
 import { SendMessageError, type SendMessageParams } from '@/lib/whatsapp/send-message'
@@ -55,8 +56,11 @@ export async function POST(
       )
     }
 
+    // Members can't update messages directly (migration 089). The lookup above
+    // already proved this row belongs to the caller's account.
+    const admin = supabaseAdmin()
     const attempts = (row.send_attempts ?? 0) + 1
-    const { data: claimed, error: claimError } = await supabase
+    const { data: claimed, error: claimError } = await admin
       .from('messages')
       .update({
         status: 'sending',
@@ -76,7 +80,7 @@ export async function POST(
 
     try {
       await resendClaimedMessage(
-        supabase,
+        admin,
         accountId,
         id,
         // The agent retrying becomes the sender of record.

@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 const args = (maxBytes = 1000) => ({
-  downloadUrl: 'https://cdn.test/file',
+  downloadUrl: 'https://lookaside.fbsbx.com/file',
   accessToken: 'token',
   destPath: join(dir, 'file'),
   maxBytes,

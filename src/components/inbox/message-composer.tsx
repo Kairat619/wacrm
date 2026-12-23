@@ -81,7 +81,7 @@ import { EmojiPicker } from './emoji-picker';
 export type ComposerMediaKind = 'image' | 'video' | 'document' | 'audio';
 
 /** Supabase Storage bucket holding agent-sent chat attachments (migration 023). */
-export const CHAT_MEDIA_BUCKET = 'chat-media';
+export const CHAT_MEDIA_BUCKET = 'chat-media' as const;
 
 /** Meta caps media captions at 1024 chars. Enforced here and in the send route. */
 export const MEDIA_CAPTION_MAX = 1024;
@@ -623,7 +623,7 @@ export function MessageComposer({
       }
       setBusy(true);
       try {
-        const { publicUrl, path } = await uploadAccountMedia(
+        const { mediaUrl, path } = await uploadAccountMedia(
           CHAT_MEDIA_BUCKET,
           file
         );
@@ -631,7 +631,7 @@ export function MessageComposer({
         removeStaged(draftRef.current?.path);
         setDraft({
           kind,
-          mediaUrl: publicUrl,
+          mediaUrl,
           path,
           filename: file.name,
           caption: '',
@@ -659,7 +659,7 @@ export function MessageComposer({
   // Ogg/Opus → chat-media), including Firefox's native Ogg: skipping the
   // transcode for Ogg left stereo, off-level takes to reach the customer
   // as captured, which is what made voice-note quality browser- and
-  // mic-dependent. The route returns { publicUrl, path }.
+  // mic-dependent. The route returns { mediaUrl, path }.
   const finalizeRecording = useCallback(
     async (blob: Blob, mimeType: string) => {
       if (blob.size === 0) return; // cancelled / empty take
@@ -682,10 +682,10 @@ export function MessageComposer({
         const data = (await res.json().catch(() => ({}))) as {
           code?: string;
           error?: string;
-          publicUrl?: string;
+          mediaUrl?: string;
           path?: string;
         };
-        if (!res.ok || !data.publicUrl || !data.path) {
+        if (!res.ok || !data.mediaUrl || !data.path) {
           toast.error(
             data.code === 'transcoder_unavailable'
               ? "The server couldn't convert the recording — FFmpeg is missing from this deployment."
@@ -693,12 +693,12 @@ export function MessageComposer({
           );
           return;
         }
-        const { publicUrl, path } = data;
+        const { mediaUrl, path } = data;
         // Replacing an existing draft? GC the previous object first.
         removeStaged(draftRef.current?.path);
         setDraft({
           kind: 'audio',
-          mediaUrl: publicUrl,
+          mediaUrl,
           path,
           filename: 'voice-note.ogg',
           caption: '',

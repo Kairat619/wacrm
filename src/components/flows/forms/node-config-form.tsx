@@ -608,6 +608,8 @@ function ConditionForm({
   const t = useTranslations("flows.forms");
   const tags = useUserTags();
 
+  const tContact = useTranslations('contacts.detail');
+
   const subject = cfg.subject ?? "var";
   const operator = cfg.operator ?? "equals";
   const showValue = operator === "equals" || operator === "contains";
@@ -666,10 +668,10 @@ function ConditionForm({
                 <SelectValue placeholder={t("pickField")} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="name">name</SelectItem>
-                <SelectItem value="email">email</SelectItem>
-                <SelectItem value="phone">phone</SelectItem>
-                <SelectItem value="company">company</SelectItem>
+                <SelectItem value="name">{tContact("name")}</SelectItem>
+                <SelectItem value="email">{tContact("email")}</SelectItem>
+                <SelectItem value="phone">{tContact("phone")}</SelectItem>
+                <SelectItem value="company">{tContact("company")}</SelectItem>
               </SelectContent>
             </Select>
           ) : (
@@ -874,7 +876,7 @@ const MEDIA_ACCEPT: Record<NonNullable<SendMediaCfg["media_type"]>, string> = {
     "application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain",
 };
 
-const FLOW_MEDIA_BUCKET = "flow-media";
+const FLOW_MEDIA_BUCKET = "flow-media" as const;
 
 function SendMediaForm({
   cfg,
@@ -907,9 +909,9 @@ function SendMediaForm({
       }
       setUploading(true);
       try {
-        const { publicUrl } = await uploadAccountMedia(FLOW_MEDIA_BUCKET, file);
+        const { mediaUrl } = await uploadAccountMedia(FLOW_MEDIA_BUCKET, file);
         onUpdateConfig({
-          media_url: publicUrl,
+          media_url: mediaUrl,
           filename: file.name,
         });
         toast.success(t("fileUploaded"));

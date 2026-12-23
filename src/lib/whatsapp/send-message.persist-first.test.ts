@@ -4,6 +4,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 const h = vi.hoisted(() => ({
   sendText: vi.fn(),
   order: [] as string[],
+  /** Service-role view of the same `messages` table; agents can't update it. */
+  adminMessages: null as null | (() => unknown),
 }));
 
 vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => ({
@@ -20,11 +22,20 @@ vi.mock('@/lib/whatsapp/message-status-sync', () => ({
 }));
 vi.mock('@/lib/flows/admin-client', () => ({
   supabaseAdmin: () => ({
-    from: () => ({
-      update: () => ({
-        eq: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
-      }),
-    }),
+    from: (table: string) => {
+      if (table === 'messages' && h.adminMessages) return h.adminMessages();
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        update: () => chain,
+        then: (resolve: (value: unknown) => void) => resolve({ error: null }),
+        single: async () => ({
+          data: { id: 'cfg', phone_number_id: 'pn', access_token: 'enc' },
+          error: null,
+        }),
+      };
+      return chain;
+    },
   }),
 }));
 
@@ -110,6 +121,7 @@ function fakeDb(options: { failCompletion?: boolean } = {}) {
     },
   } as unknown as SupabaseClient;
 
+  h.adminMessages = () => db.from('messages');
   return { db, messages };
 }
 

@@ -117,7 +117,8 @@ export async function POST(request: Request) {
   }
   const signature = request.headers.get('x-hub-signature-256')
 
-  if (!verifyMetaWebhookSignature(rawBody, signature)) {
+  const signer = verifyMetaWebhookSignature(rawBody, signature)
+  if (!signer) {
     // 401 (not 200) — we want Meta's delivery dashboard to show failures
     // loudly if a misconfiguration causes signatures to stop matching,
     // rather than silently eating events.
@@ -138,7 +139,12 @@ export async function POST(request: Request) {
   // only remaining copy. The worker recovers anything left unfinished.
   if (durableWebhookIntakeEnabled()) {
     const hash = createHash('sha256').update(rawBody).digest('hex')
-    const { id, error } = await persistWebhookEvent(supabaseAdmin(), hash, body)
+    const { id, error } = await persistWebhookEvent(
+      supabaseAdmin(),
+      hash,
+      body,
+      signer
+    )
     if (error) {
       logEvent('error', 'webhook.persist_failed', { error })
       return NextResponse.json({ error: 'Temporarily unavailable' }, { status: 503 })
@@ -167,7 +173,7 @@ export async function POST(request: Request) {
   // maxDuration).
   after(async () => {
     try {
-      await processWebhookPayload(body)
+      await processWebhookPayload(body, signer)
     } catch (error) {
       console.error('Error processing webhook:', error)
     }

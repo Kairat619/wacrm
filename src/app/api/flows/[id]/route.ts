@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { validateFlowForActivation } from '@/lib/flows/validate'
+import { MAX_FLOW_TIMEOUT_HOURS } from '@/lib/flows/types'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('Api')
@@ -97,8 +98,9 @@ export async function PUT(
   // Writes require at least `agent` — the RLS flows_update policy demands
   // it, but this route mutates via the service-role client which bypasses
   // RLS, so the role must be enforced here (a viewer passes ownership).
+  let accountId: string
   try {
-    await requireRole('agent')
+    accountId = (await requireRole('agent')).accountId
   } catch (err) {
     return toErrorResponse(err)
   }
@@ -117,9 +119,16 @@ export async function PUT(
     )
   }
 
+  if (!isValidFallbackPolicy(body.fallback_policy)) {
+    return NextResponse.json(
+      { error: t('flows.timeoutHoursInvalid', { max: MAX_FLOW_TIMEOUT_HOURS }) },
+      { status: 400 },
+    )
+  }
+
   const admin = supabaseAdmin()
 
-  const activeBlockers = await validateIfActive(admin, id, body)
+  const activeBlockers = await validateIfActive(admin, accountId, id, body)
   if (activeBlockers) {
     return NextResponse.json(
       { error: t('flows.cannotSaveActive'), issues: activeBlockers },
@@ -127,25 +136,7 @@ export async function PUT(
     )
   }
 
-  if (body.nodes !== undefined) {
-    const { error: nodesErr } = await guard.supabase.rpc('replace_flow_nodes', {
-      p_flow_id: id,
-      p_nodes: body.nodes.map((n) => ({
-        node_key: n.node_key,
-        node_type: n.node_type,
-        config: n.config,
-        position_x: n.position_x ?? 0,
-        position_y: n.position_y ?? 0,
-      })),
-    })
-    if (nodesErr) {
-      return NextResponse.json({ error: nodesErr.message }, { status: 500 })
-    }
-  }
-
-  const flowPatch: Record<string, unknown> = {
-    updated_at: new Date().toISOString(),
-  }
+  const flowPatch: Record<string, unknown> = {}
   if (body.name !== undefined) flowPatch.name = body.name.trim()
   if (body.description !== undefined)
     flowPatch.description = body.description
@@ -157,18 +148,41 @@ export async function PUT(
   if (body.fallback_policy !== undefined)
     flowPatch.fallback_policy = body.fallback_policy
 
-  const { error: updErr } = await admin
-    .from('flows')
-    .update(flowPatch)
-    .eq('id', id)
-  if (updErr) {
-    return NextResponse.json({ error: updErr.message }, { status: 500 })
+  if (body.nodes !== undefined) {
+    const { error: graphErr } = await guard.supabase.rpc('replace_flow_graph', {
+      p_flow_id: id,
+      p_nodes: body.nodes.map((n) => ({
+        node_key: n.node_key,
+        node_type: n.node_type,
+        config: n.config,
+        position_x: n.position_x ?? 0,
+        position_y: n.position_y ?? 0,
+      })),
+      p_flow: flowPatch,
+    })
+    if (graphErr) {
+      return NextResponse.json({ error: graphErr.message }, { status: 500 })
+    }
+  } else {
+    const { error: updErr } = await admin
+      .from('flows')
+      .update({ ...flowPatch, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('account_id', accountId)
+    if (updErr) {
+      return NextResponse.json({ error: updErr.message }, { status: 500 })
+    }
   }
 
   // Re-fetch and return the new state — the editor uses the response
   // to reconcile its local form state.
   const [{ data: flow }, { data: nodes }] = await Promise.all([
-    admin.from('flows').select('*').eq('id', id).maybeSingle(),
+    admin
+      .from('flows')
+      .select('*')
+      .eq('id', id)
+      .eq('account_id', accountId)
+      .maybeSingle(),
     admin
       .from('flow_nodes')
       .select('*')
@@ -178,8 +192,22 @@ export async function PUT(
   return NextResponse.json({ flow, nodes: nodes ?? [] })
 }
 
+function isValidFallbackPolicy(policy: unknown): boolean {
+  if (policy === undefined) return true
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return false
+  const hours = (policy as { on_timeout_hours?: unknown }).on_timeout_hours
+  if (hours === undefined) return true
+  return (
+    typeof hours === 'number' &&
+    Number.isFinite(hours) &&
+    hours > 0 &&
+    hours <= MAX_FLOW_TIMEOUT_HOURS
+  )
+}
+
 async function validateIfActive(
   admin: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
   flowId: string,
   body: PutBody,
 ): Promise<ReturnType<typeof validateFlowForActivation> | null> {
@@ -187,6 +215,7 @@ async function validateIfActive(
     .from('flows')
     .select('name, status, trigger_type, trigger_config, entry_node_id')
     .eq('id', flowId)
+    .eq('account_id', accountId)
     .maybeSingle()
   if (!current || current.status !== 'active') return null
 
@@ -222,8 +251,9 @@ export async function DELETE(
 
   // Writes require at least `agent` — see the PUT handler note. The
   // service-role client below bypasses the agent-gated flows_delete RLS.
+  let accountId: string
   try {
-    await requireRole('agent')
+    accountId = (await requireRole('agent')).accountId
   } catch (err) {
     return toErrorResponse(err)
   }
@@ -236,7 +266,11 @@ export async function DELETE(
   // mechanism in v1, but that's intentional: deleting a flow is a
   // deliberate destructive action and the partial unique index will
   // free up the contact for new triggers immediately.
-  const { error } = await supabaseAdmin().from('flows').delete().eq('id', id)
+  const { error } = await supabaseAdmin()
+    .from('flows')
+    .delete()
+    .eq('id', id)
+    .eq('account_id', accountId)
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 })
   }

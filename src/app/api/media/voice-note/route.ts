@@ -15,6 +15,7 @@ import {
   buildMediaPath,
   MEDIA_MAX_BYTES_BY_KIND,
 } from '@/lib/storage/upload-media';
+import { mediaProxyUrl } from '@/lib/storage/media-ref';
 import { extensionForMimeType } from '@/lib/media/voice-recording';
 
 // The server side of the inbox voice-note flow. Browsers record with
@@ -25,7 +26,7 @@ import { extensionForMimeType } from '@/lib/media/voice-recording';
 // one pass — and only one — decides channels, rate and loudness.
 // This route normalizes any recording to mono Ogg/Opus via FFmpeg, uploads
 // it to the `chat-media` bucket under the caller's account folder, and
-// returns the same `{ publicUrl, path }` shape as the client-side
+// returns the same `{ mediaUrl, path }` shape as the client-side
 // upload helper so the composer's draft/GC logic works unchanged.
 //
 // FFmpeg is provisioned in the deploy images (Dockerfile / nixpacks.toml).
@@ -207,11 +208,10 @@ export async function POST(request: Request) {
         });
       if (upErr) throw new Error(upErr.message);
 
-      const {
-        data: { publicUrl },
-      } = supabase.storage.from(CHAT_MEDIA_BUCKET).getPublicUrl(objectPath);
-
-      return NextResponse.json({ publicUrl, path: objectPath });
+      return NextResponse.json({
+        mediaUrl: mediaProxyUrl(CHAT_MEDIA_BUCKET, objectPath),
+        path: objectPath,
+      });
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 // The real processor pulls in every engine; these tests only need its contract.
@@ -13,6 +13,7 @@ import {
 } from './webhook-events';
 
 const PAYLOAD = { entry: [] };
+const SOLE = { secret: 'app-secret', hasOtherApps: false };
 
 interface Update {
   patch: Record<string, unknown>;
@@ -25,13 +26,17 @@ function fakeDb(options: {
 }) {
   const updates: Update[] = [];
   const deletes: unknown[][] = [];
+  const saved: { payload: unknown }[] = [];
   const rpc = vi.fn(async () => ({ data: options.claimed ?? [], error: null }));
   const db = {
     rpc,
     from: () => ({
-      upsert: () => ({
-        select: async () => options.upsert ?? { data: [{ id: 'e1' }], error: null },
-      }),
+      upsert: (row: { payload: unknown }) => {
+        saved.push(row);
+        return {
+          select: async () => options.upsert ?? { data: [{ id: 'e1' }], error: null },
+        };
+      },
       update: (patch: Record<string, unknown>) => ({
         eq: async (_column: string, id: unknown) => {
           updates.push({ patch, id });
@@ -52,7 +57,7 @@ function fakeDb(options: {
       },
     }),
   } as unknown as SupabaseClient;
-  return { db, updates, deletes, rpc };
+  return { db, updates, deletes, rpc, saved };
 }
 
 beforeEach(() => {
@@ -64,7 +69,7 @@ describe('persistWebhookEvent', () => {
   it('returns the id on first sight', async () => {
     const { db } = fakeDb({});
 
-    await expect(persistWebhookEvent(db, 'hash', PAYLOAD)).resolves.toEqual({
+    await expect(persistWebhookEvent(db, 'hash', PAYLOAD, SOLE)).resolves.toEqual({
       id: 'e1',
       error: null,
     });
@@ -73,7 +78,7 @@ describe('persistWebhookEvent', () => {
   it('returns no id for a duplicate delivery, so it is not processed again', async () => {
     const { db } = fakeDb({ upsert: { data: [], error: null } });
 
-    await expect(persistWebhookEvent(db, 'hash', PAYLOAD)).resolves.toEqual({
+    await expect(persistWebhookEvent(db, 'hash', PAYLOAD, SOLE)).resolves.toEqual({
       id: null,
       error: null,
     });
@@ -82,7 +87,7 @@ describe('persistWebhookEvent', () => {
   it('reports a failed save, so the route can refuse to acknowledge', async () => {
     const { db } = fakeDb({ upsert: { data: null, error: { message: 'down' } } });
 
-    await expect(persistWebhookEvent(db, 'hash', PAYLOAD)).resolves.toEqual({
+    await expect(persistWebhookEvent(db, 'hash', PAYLOAD, SOLE)).resolves.toEqual({
       id: null,
       error: 'down',
     });
@@ -98,7 +103,7 @@ describe('runWebhookEvent', () => {
 
     await runWebhookEvent(db, 'e1', process);
 
-    expect(process).toHaveBeenCalledWith(PAYLOAD);
+    expect(process).toHaveBeenCalledWith(PAYLOAD, expect.objectContaining({ hasOtherApps: false }));
     expect(updates[0].patch).toMatchObject({ status: 'done', last_error: null });
   });
 
@@ -142,6 +147,39 @@ describe('runWebhookEvent', () => {
     await runWebhookEvent(db, 'e1', async () => ({ failures: 1 }));
 
     expect(updates[0].patch).toMatchObject({ status: 'failed' });
+  });
+});
+
+describe('replaying under the app that signed the delivery', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const replay = async (signer: { secret: string; hasOtherApps: boolean }, workerSecrets: string) => {
+    const intake = fakeDb({});
+    await persistWebhookEvent(intake.db, 'hash', PAYLOAD, signer);
+    const payload = intake.saved[0].payload;
+    expect(JSON.stringify(payload)).not.toContain(signer.secret);
+
+    vi.stubEnv('META_APP_SECRET', workerSecrets);
+    const { db, updates } = fakeDb({ claimed: [{ id: 'e1', payload, attempts: 1 }] });
+    const process = vi.fn(async () => ({ failures: 0 }));
+    await recoverWebhookEvents(db, 1, process);
+    return { process, updates };
+  };
+
+  it('works on a worker without META_APP_SECRET when one app is configured', async () => {
+    const { process } = await replay(SOLE, '');
+    expect(process).toHaveBeenCalledWith(PAYLOAD, { secret: '', hasOtherApps: false });
+  });
+
+  it('restores the signing app when several are configured', async () => {
+    const { process } = await replay({ secret: 'two', hasOtherApps: true }, 'one,two');
+    expect(process).toHaveBeenCalledWith(PAYLOAD, { secret: 'two', hasOtherApps: true });
+  });
+
+  it('retries later rather than guessing when the signing app is unknown', async () => {
+    const { process, updates } = await replay({ secret: 'two', hasOtherApps: true }, 'one');
+    expect(process).not.toHaveBeenCalled();
+    expect(updates[0].patch).toMatchObject({ status: 'pending' });
   });
 });
 

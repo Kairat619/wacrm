@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({
   row: null as Record<string, unknown> | null,
   claimRows: [{ id: 'm1' }] as { id: string }[],
   claimPatch: null as Record<string, unknown> | null,
+  claimFilters: {} as Record<string, unknown>,
   resend: vi.fn(),
   role: { allowed: true },
   rateLimited: false,
@@ -28,14 +29,6 @@ vi.mock('@/lib/auth/account', () => ({
             select: () => chain,
             eq: () => chain,
             maybeSingle: async () => ({ data: h.row, error: null }),
-            update: (patch: Record<string, unknown>) => {
-              h.claimPatch = patch;
-              const updating = {
-                eq: () => updating,
-                select: async () => ({ data: h.claimRows, error: null }),
-              };
-              return updating;
-            },
           };
           return chain;
         },
@@ -44,6 +37,25 @@ vi.mock('@/lib/auth/account', () => ({
   },
   toErrorResponse: (error: { status?: number }) =>
     new Response(JSON.stringify({ error: 'failed' }), { status: error.status ?? 500 }),
+}));
+
+// Agents may only insert into `messages`, so the claim uses the service role.
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    from: () => ({
+      update: (patch: Record<string, unknown>) => {
+        h.claimPatch = patch;
+        const updating = {
+          eq: (column: string, value: unknown) => {
+            h.claimFilters[column] = value;
+            return updating;
+          },
+          select: async () => ({ data: h.claimRows, error: null }),
+        };
+        return updating;
+      },
+    }),
+  }),
 }));
 
 vi.mock('@/lib/rate-limit', () => ({
@@ -90,6 +102,7 @@ beforeEach(() => {
   h.row = failedRow();
   h.claimRows = [{ id: 'm1' }];
   h.claimPatch = null;
+  h.claimFilters = {};
   h.role.allowed = true;
   h.rateLimited = false;
   h.resend.mockReset();
@@ -110,6 +123,7 @@ describe('POST /api/whatsapp/messages/[id]/retry', () => {
       2
     );
     expect(h.claimPatch).toMatchObject({ status: 'sending', send_attempts: 2, message_id: null });
+    expect(h.claimFilters).toEqual({ id: 'm1', status: 'failed' });
   });
 
   it('refuses a 131049-style failure, without sending', async () => {

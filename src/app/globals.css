@@ -2,7 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is([data-mode="dark"] *));
 
 /* Desktop sidebar rail. The collapsed flag lives on <html>, written by
    the boot script in src/app/[locale]/layout.tsx before first paint, so

@@ -224,6 +224,8 @@ listed in `WACRM_RELIABILITY_VERIFICATION.md`. Turn the features on one at a tim
 The worker also needs what the app already uses: `NEXT_PUBLIC_SUPABASE_URL`,
 `SUPABASE_SERVICE_ROLE_KEY`, `ENCRYPTION_KEY`, plus any AI or automation settings,
 because recovering a webhook runs the same flows and automations as the web service.
+If `META_APP_SECRET` lists **several** Meta apps, set the same value on the worker:
+it needs to know which app signed a stored webhook. With one app it isn't needed.
 
 ### Create the worker service
 

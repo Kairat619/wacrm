@@ -900,7 +900,8 @@
       "failedToDeleteDeal": "Failed to delete deal",
       "dealDeleted": "Deal deleted",
       "pipelineLabel": "Pipeline",
-      "noPipelines": "No pipelines yet. Create one on the Pipelines page."
+      "noPipelines": "No pipelines yet. Create one on the Pipelines page.",
+      "searchContacts": "Search contacts by name or phone"
     },
     "page": {
       "selectPipeline": "Select Pipeline",
@@ -1311,7 +1312,13 @@
       "toastCustomFieldsSaved": "Custom fields saved",
       "toastCustomFieldsFailed": "Failed to save custom fields",
       "toastTemplateSent": "Template \"{name}\" sent",
-      "toastTemplateFailed": "Failed to send template: {reason}"
+      "toastTemplateFailed": "Failed to send template: {reason}",
+      "referral": {
+        "cameFrom": "Came from:",
+        "ad": "Ad",
+        "post": "Post",
+        "other": "Referral"
+      }
     },
     "importModal": {
       "title": "Import Contacts",
@@ -1594,7 +1601,12 @@
       "noTags": "No tags",
       "noDeals": "No deals",
       "addNotePlaceholder": "Add a note...",
-      "addDeal": "New deal"
+      "addDeal": "New deal",
+      "addTags": "Add tags",
+      "availableTags": "Available tags",
+      "noAvailableTags": "No tags have been created yet.",
+      "removeTag": "Remove {tag}",
+      "tagUpdateFailed": "Could not update contact tags."
     },
     "templatePicker": {
       "title": "Select Template",
@@ -1703,7 +1715,8 @@
       "loadOlder": "Load older messages",
       "unknown": "Unknown",
       "reassignOwnedByOther": "Only an admin can reassign a lead {name} owns",
-      "reassignBlocked": "This lead belongs to another rep. Only an admin can reassign it."
+      "reassignBlocked": "This lead belongs to another rep. Only an admin can reassign it.",
+      "assigneeNoLongerMember": "That teammate is no longer a member of this account"
     },
     "sessionTimer": {
       "expired": "Expired",
@@ -1793,6 +1806,28 @@
       "thanks": "Thanks, review saved.",
       "reviewFailed": "Couldn’t save the review.",
       "heldBack": "Not sent automatically: {reason}. Please reply yourself."
+    },
+    "openConversationFailed": "Couldn't open the conversation. Refresh the inbox and try again.",
+    "newMessage": "New message",
+    "newConversation": {
+      "title": "New message",
+      "description": "Choose a contact. If you already have a conversation with them, it opens. Otherwise, send an approved template to start one.",
+      "searchPlaceholder": "Search by name or phone",
+      "loadFailed": "Couldn't load contacts",
+      "loadFailedHint": "Check your connection and try again.",
+      "retry": "Try again",
+      "noContacts": "No contacts yet",
+      "noContactsHint": "Add or import contacts on the Contacts page, then come back here.",
+      "noMatches": "No contacts match your search",
+      "noMatchesHint": "Try a different name or phone number.",
+      "limitHint": "Showing up to {limit} contacts. Search to narrow the list.",
+      "unnamed": "Unnamed contact",
+      "cancel": "Cancel",
+      "lookupFailed": "Couldn't check for an existing conversation. Try again.",
+      "sending": "Sending template…",
+      "sent": "Template \"{name}\" sent",
+      "sendFailed": "Couldn't send the template: {reason}",
+      "networkError": "network error"
     }
   },
   "broadcasts": {
@@ -1859,7 +1894,9 @@
       "errorCsvParse": "Could not parse CSV file.",
       "csvContactsFound": "{count} valid contact(s) found in CSV.",
       "selectAudience": {
-        "csvInvalidPhones": "{count} row(s) skipped: phone numbers must start with + and a country code (e.g. +14155550123)."
+        "csvInvalidPhones": "{count} row(s) skipped: phone numbers must start with + and a country code (e.g. +14155550123).",
+        "countryTitle": "Phone country",
+        "countryDesc": "Only include contacts whose phone number starts with this calling code. +1 covers the US, Canada and other North American numbers. Contacts without a phone number are left out."
       }
     },
     "step3": {
@@ -1894,7 +1931,13 @@
       "personalize": {
         "sampleName": "John Doe",
         "sampleCompany": "Acme Corp",
-        "headerPreviewAlt": "Header preview"
+        "headerPreviewAlt": "Header preview",
+        "fieldMap": {
+          "name": "Name",
+          "phone": "Phone",
+          "email": "Email",
+          "company": "Company"
+        }
       }
     },
     "step4": {
@@ -2137,7 +2180,9 @@
       }
     },
     "broadcastFailed": "Broadcast failed",
-    "broadcastInProgress": "Broadcast in progress"
+    "broadcastInProgress": "Broadcast in progress",
+    "toastSendTakenOver": "Another delivery took over this broadcast, so this tab stopped sending. Open the broadcast to follow its progress.",
+    "toastSendInterrupted": "Sending stopped because the connection to the server dropped. Open the broadcast and select Resume sending to reach the remaining recipients. The button appears within 5 minutes."
   },
   "automations": {
     "title": "Automations",
@@ -2850,7 +2895,8 @@
       "toastMediaTooLarge": "File is {size} MB — the upload limit is {max} MB.",
       "qualityScoreTitle": "Meta quality score",
       "headerTextLabel": "Header text",
-      "headerSampleAlt": "Header sample"
+      "headerSampleAlt": "Header sample",
+      "categoryFixed": "The category of an approved template can't be changed."
     },
     "fieldsAndTags": {
       "fieldsTab": "Custom Fields",
@@ -2931,7 +2977,17 @@
       "updateRoleFailed": "Failed to update role",
       "removeFailed": "Failed to remove member",
       "revokeFailed": "Failed to revoke invitation",
-      "memberAlt": "Member"
+      "memberAlt": "Member",
+      "thisAccount": "this account",
+      "leaveTitle": "Leave this account",
+      "leaveDescription": "Stop being a member of this account. You'll keep your login and continue in your own personal account.",
+      "ownerCannotLeave": "As the owner, you can't leave this account. Transfer ownership to another member first.",
+      "leaveBtn": "Leave account",
+      "leaveDialogTitle": "Leave {account}?",
+      "leaveDialogDesc": "You'll lose access to this account's conversations, contacts and settings right away, and conversations assigned to you will be unassigned. You'll continue in your own personal account. To come back, an admin has to invite you again.",
+      "leaving": "Leaving...",
+      "leaveFailed": "Failed to leave the account",
+      "leftToast": "You left {account}"
     },
     "invite": {
       "title": "Invite Member",
@@ -3038,7 +3094,33 @@
       "accentColor": "Accent color",
       "useTheme": "Use {name} theme",
       "colorMode": "Color mode",
-      "themeId": "Theme id: {id}"
+      "themeId": "Theme id: {id}",
+      "modes": {
+        "light": "light",
+        "dark": "dark"
+      },
+      "themes": {
+        "violet": {
+          "name": "Violet",
+          "tagline": "The default — confident, slightly playful."
+        },
+        "emerald": {
+          "name": "Emerald",
+          "tagline": "Growth-coded, nods at messaging without copying WhatsApp green."
+        },
+        "cobalt": {
+          "name": "Cobalt",
+          "tagline": "Clean B2B-SaaS blue — calm and product-y."
+        },
+        "amber": {
+          "name": "Amber",
+          "tagline": "Warm and friendly — feels good for SMB teams."
+        },
+        "rose": {
+          "name": "Rose",
+          "tagline": "Bold and modern — D2C, creator-economy, lifestyle."
+        }
+      }
     },
     "pageTitle": "Settings",
     "pageDesc": "Everything in one place — your account and your workspace. Pick a section to manage it.",
@@ -3217,7 +3299,11 @@
       "nameTooLong": "Account name must be {max} characters or fewer",
       "updateFailed": "Failed to update account",
       "transferFailed": "Failed to transfer ownership",
-      "newOwnerInvalid": "'newOwnerUserId' must be a valid UUID"
+      "newOwnerInvalid": "'newOwnerUserId' must be a valid UUID",
+      "leave": {
+        "ownerCannotLeave": "The account owner cannot leave; transfer ownership first",
+        "failed": "Failed to leave the account"
+      }
     },
     "ai": {
       "pausedRequired": "paused (boolean) is required",
@@ -3302,7 +3388,8 @@
       "statusInvalid": "status must be one of 'draft' | 'active' | 'archived'",
       "cannotActivate": "Cannot activate flow — fix the issues below first.",
       "nameEmpty": "name cannot be empty",
-      "cannotSaveActive": "This flow is live, so it can't be saved with these issues. Fix them or pause the flow first."
+      "cannotSaveActive": "This flow is live, so it can't be saved with these issues. Fix them or pause the flow first.",
+      "timeoutHoursInvalid": "on_timeout_hours must be a number greater than 0 and at most {max}."
     },
     "invitations": {
       "redeemFailed": "Failed to redeem invitation",
@@ -3345,7 +3432,8 @@
     },
     "media": {
       "idRequired": "Media ID is required",
-      "fetchFailed": "Failed to fetch media"
+      "fetchFailed": "Failed to fetch media",
+      "notFound": "Media not found"
     },
     "react": {
       "idEmojiRequired": "message_id and emoji are required",
@@ -3384,7 +3472,9 @@
       "notConfiguredDelete": "WhatsApp not configured — cannot delete on Meta.",
       "metaDeleteFailed": "Meta delete failed.",
       "deletedLocalFailed": "Deleted on Meta but failed to delete locally: {message}.",
-      "deleteFailed": "Failed to delete template."
+      "deleteFailed": "Failed to delete template.",
+      "categoryLockedApproved": "Meta doesn't allow changing the category of an approved template. Create a new template instead.",
+      "alreadyExists": "A template named {name} ({language}) already exists in this account. Edit or resubmit that template instead of creating a new one."
     }
   },
   "Agents": {
@@ -3706,7 +3796,11 @@
     "markAllRead": "Mark all as read",
     "emptyTitle": "No notifications yet",
     "emptyDesc": "You'll see an alert here when someone assigns you a conversation.",
-    "unread": "Unread"
+    "unread": "Unread",
+    "assignedTitle": "New conversation assigned",
+    "assignedBody": "{actor} assigned you a conversation with {contact}",
+    "unknownActor": "Someone",
+    "unknownContact": "a contact"
   },
   "JoinPage": {
     "conflictDefault": "You are already in another account. Sign in with a different email to join this one.",
@@ -3723,7 +3817,9 @@
       "expiredTitle": "Invite expired",
       "expiredBody": "This invitation has expired. Ask the account admin to send a new one — they take a few seconds to generate.",
       "serverErrorTitle": "Something went wrong",
-      "serverErrorBody": "We couldn't verify this invitation right now. Try refreshing the page in a moment."
+      "serverErrorBody": "We couldn't verify this invitation right now. Try refreshing the page in a moment.",
+      "rateLimitedTitle": "Too many attempts",
+      "rateLimitedBody": "You've checked this invitation too many times in a short period. Wait a minute, then try again."
     },
     "tryAgain": "Try again",
     "createNewAccount": "Create a new account instead",
@@ -3930,7 +4026,9 @@
       "conversationNotInAccount": "conversation does not belong to this account",
       "noContactForConversation": "cannot resolve conversation: no contact",
       "noConversation": "cannot send: contact has no existing conversation",
-      "tagAddedNoConversation": "tag_added automation cannot send: contact has no existing conversation"
+      "tagAddedNoConversation": "tag_added automation cannot send: contact has no existing conversation",
+      "stepCycle": "automation steps form a loop",
+      "supersededByNewerRun": "superseded by a newer run of this automation for the same contact"
     },
     "send": {
       "contactNotFound": "contact not found for this account",
@@ -3951,7 +4049,9 @@
       "removeFailed": "Failed to remove contact tag: {message}"
     },
     "media": {
-      "noAttachment": "This message has no attachment."
+      "noAttachment": "This message has no attachment.",
+      "foreignObject": "This attachment belongs to another account.",
+      "signFailed": "Could not prepare the attachment for sending."
     },
     "rateLimitExceeded": "Rate limit exceeded",
     "upload": {
@@ -4066,7 +4166,8 @@
       "setTagNeedsTag": "Set-tag needs a tag to apply.",
       "setTagNeedsNext": "Set-tag must point to a next node.",
       "setTagMissingNext": "Set-tag points to non-existent node \"{key}\".",
-      "unknownNodeType": "Unknown node type \"{type}\"."
+      "unknownNodeType": "Unknown node type \"{type}\".",
+      "autoAdvanceChainTooLong": "Node \"{key}\" starts {count} steps in a row that run without waiting for the customer. A flow can run at most {max} such steps before it waits; add a buttons, list or question step to split the chain."
     },
     "interactive": {
       "buttonCount": "Interactive button message requires 1-{max} buttons (got {got}).",
@@ -4094,7 +4195,7 @@
       "headerUrlStatus": "Header {kind} URL returned {status}. It must be publicly reachable.",
       "headerWrongType": "Header {kind} must be {formats} (got {contentType}).",
       "headerEmpty": "Header {kind} is empty.",
-      "headerTooLarge": "Header {kind} is {size} MB — Meta's limit is {max} MB.",
+      "headerTooLarge": "Header {kind} is larger than {max} MB, which is Meta's limit.",
       "headerTextValueRequired": "Header text variable {var} requires a value — pass headerText.",
       "mediaHeaderSendSource": "{type} header requires a media link or id at send time — set header_media_url on the template or pass headerMediaUrl/headerMediaId.",
       "bodyValuesMissing": "Body has {count} variable(s) but only {got} value(s) were supplied.",
@@ -4293,5 +4394,23 @@
       "update": "Update",
       "saveFailed": "Couldn't save the invoice"
     }
+  },
+  "PhoneCountrySelect": {
+    "label": "Phone country",
+    "allCountries": "All countries"
+  },
+  "Presence": {
+    "online": "Online — active now",
+    "away": "Away — idle",
+    "offline": "Offline — last seen {time}",
+    "unknown": "a while ago",
+    "justNow": "just now",
+    "minutesAgo": "{count, plural, =1 {# minute ago} other {# minutes ago}}",
+    "hoursAgo": "{count, plural, =1 {# hour ago} other {# hours ago}}",
+    "daysAgo": "{count, plural, =1 {# day ago} other {# days ago}}"
+  },
+  "Handoff": {
+    "summary": "🤖 AI agent handed off {count, plural, =0 {without replying} =1 {after # reply} other {after # replies}}.",
+    "lastMessage": " Last customer message: “{message}”"
   }
 }

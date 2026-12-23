@@ -1,11 +1,13 @@
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { markRegisteredFromInbound } from '@/lib/whatsapp/registration-from-inbound'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import {
   hasUsableIdentity,
   identityDisplayName,
+  isPlaceholderContactName,
   resolveInboundIdentity,
   type WaContactPayload,
   type WaIdentity,
@@ -13,6 +15,9 @@ import {
 import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe'
 import { reopenClosedConversation } from '@/lib/conversations/reopen'
 import { claimFirstInboundMessage } from '@/lib/conversations/first-inbound'
+import { captureReferralSource } from '@/lib/contacts/referral-source'
+import type { WebhookSigner } from '@/lib/whatsapp/webhook-signature'
+import { isSignedByAccountApp } from '@/lib/whatsapp/app-binding'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
@@ -85,10 +90,24 @@ interface WhatsAppMessage {
   button?: { text?: string; payload?: string }
   /** Present when the customer swipe-replies to one of our messages. */
   context?: { id: string }
+  /**
+   * Why Meta could not hand this message over. Set on a `type:
+   * 'unsupported'` delivery — a view-once photo, a poll, a disappearing
+   * message, or anything sent from an old or unofficial WhatsApp build.
+   * The content is NOT included on such a delivery and cannot be fetched
+   * afterwards, so this reason is the only thing there is to keep.
+   */
+  errors?: MetaError[]
+  referral?: unknown
 }
 
-/** One entry of a failed status's `errors` array, as Meta sends it. */
-interface MetaStatusError {
+/**
+ * One entry of an `errors` array, as Meta sends it. Appears on a failed
+ * *status* (why our outbound message bounced) and on an inbound *message*
+ * Meta could not hand over — a `type: 'unsupported'` delivery carries the
+ * reason here and no content at all.
+ */
+interface MetaError {
   code: number
   title: string
   message?: string
@@ -124,7 +143,7 @@ export interface WhatsAppWebhookEntry {
          * `title` a short label, `error_data.details` the human-readable
          * explanation. See #535.
          */
-        errors?: MetaStatusError[]
+        errors?: MetaError[]
         /**
          * Per-message pricing (billable, category, type, pricing_model).
          * Present on `sent` / `delivered`. See `src/lib/whatsapp/pricing.ts`.
@@ -137,12 +156,13 @@ export interface WhatsAppWebhookEntry {
 }
 
 async function resolveAccountForPhoneNumber(
-  phoneNumberId: string | undefined
+  phoneNumberId: string | undefined,
+  signer: WebhookSigner
 ): Promise<string | null> {
   if (!phoneNumberId) return null
   const { data, error } = await supabaseAdmin()
     .from('whatsapp_config')
-    .select('account_id')
+    .select('*')
     .eq('phone_number_id', phoneNumberId)
 
   if (error) {
@@ -150,11 +170,13 @@ async function resolveAccountForPhoneNumber(
   }
   if (!data || data.length !== 1) {
     console.error(
-      `Status update for phone_number_id ${phoneNumberId} matched ${data?.length ?? 0} configs; message statuses skipped`
+      `Status update for phone_number_id ${phoneNumberId} matched ${data?.length ?? 0} configs; statuses skipped`
     )
     return null
   }
-  return data[0].account_id
+  const config = data[0]
+  if (!(await isSignedByAccountApp(supabaseAdmin(), config, signer))) return null
+  return config.account_id
 }
 
 function metaTimestampToIso(timestamp: string): string | null {
@@ -170,9 +192,10 @@ export interface WebhookProcessingResult {
   failures: number
 }
 
-export async function processWebhookPayload(body: {
-  entry?: WhatsAppWebhookEntry[]
-}): Promise<WebhookProcessingResult> {
+export async function processWebhookPayload(
+  body: { entry?: WhatsAppWebhookEntry[] },
+  signer: WebhookSigner
+): Promise<WebhookProcessingResult> {
   let failures = 0
   if (!body.entry) return { failures }
 
@@ -183,9 +206,6 @@ export async function processWebhookPayload(body: {
       // have a different value shape — route them through the
       // dedicated handler. Skip the messaging branches below so we
       // don't try to read message-shaped fields off a template event.
-      // `entry.id` is the WABA id for template events — the handler
-      // needs it to resolve the owning account when the template has
-      // no local row yet (#534).
       if (isTemplateWebhookField(change.field)) {
         try {
           await handleTemplateWebhookChange(
@@ -193,6 +213,7 @@ export async function processWebhookPayload(body: {
               field: change.field,
               value: change.value as unknown,
               wabaId: entry.id,
+              signer,
             },
             supabaseAdmin(),
           )
@@ -210,7 +231,8 @@ export async function processWebhookPayload(body: {
         let statusAccountId: string | null = null
         try {
           statusAccountId = await resolveAccountForPhoneNumber(
-            value.metadata?.phone_number_id
+            value.metadata?.phone_number_id,
+            signer
           )
         } catch (error) {
           failures++
@@ -268,6 +290,11 @@ export async function processWebhookPayload(body: {
       }
 
       const config = configRows[0]
+      if (!(await isSignedByAccountApp(supabaseAdmin(), config, signer))) continue
+
+      if (!config.registered_at) {
+        await markRegisteredFromInbound(supabaseAdmin(), config.id)
+      }
 
       // An undecryptable token only stops media fetching. The message text
       // must still land, so this cannot be allowed to throw out of the batch.
@@ -321,7 +348,7 @@ async function handleStatusUpdate(
     status: string
     timestamp: string
     recipient_id: string
-    errors?: MetaStatusError[]
+    errors?: MetaError[]
     pricing?: unknown
   },
   accountId: string | null
@@ -347,15 +374,15 @@ async function handleStatusUpdate(
     )
   }
 
-  const advancedMessages = accountId
-    ? await applyMessageStatus(supabaseAdmin(), accountId, {
-        wamid: status.id,
-        status: status.status,
-        failure,
-        statusAt: metaTimestampToIso(status.timestamp),
-        pricing,
-      })
-    : []
+  if (!accountId) return
+
+  const advancedMessages = await applyMessageStatus(supabaseAdmin(), accountId, {
+    wamid: status.id,
+    status: status.status,
+    failure,
+    statusAt: metaTimestampToIso(status.timestamp),
+    pricing,
+  })
 
   // Webhook fan-out for this status change happens at the END of this
   // handler (after the broadcast mirror below), so a slow subscriber
@@ -365,7 +392,7 @@ async function handleStatusUpdate(
   //    (added in migration 003). The aggregate trigger on
   //    broadcast_recipients re-derives the parent broadcast's
   //    sent/delivered/read/failed counts automatically.
-  await applyBroadcastRecipientStatus(supabaseAdmin(), {
+  await applyBroadcastRecipientStatus(supabaseAdmin(), accountId, {
     whatsappMessageId: status.id,
     status: status.status,
     occurredAt: new Date(parseInt(status.timestamp) * 1000).toISOString(),
@@ -375,7 +402,6 @@ async function handleStatusUpdate(
 
   // 3) Webhook fan-out for messages we store (inbox / API sends).
   //    Runs last so a slow subscriber can't delay the mirrors above.
-  if (!accountId) return
   for (const advanced of advancedMessages) {
     await dispatchWebhookEvent(
       supabaseAdmin(),
@@ -528,6 +554,15 @@ async function processMessage(
   }
   const contactRecord = contactOutcome.contact
 
+  if (message.referral && !contactRecord.referral_source) {
+    await captureReferralSource(
+      supabaseAdmin(),
+      contactRecord.id,
+      message.referral,
+      message.timestamp
+    )
+  }
+
   // Find or create conversation
   const convResult = await findOrCreateConversation(
     accountId,
@@ -559,12 +594,20 @@ async function processMessage(
   }
 
   // Parse message content based on type
-  const { contentText, mediaUrl, mediaType, mediaId, interactiveReplyId } =
-    await parseMessageContent(
-      message,
-      accessToken,
-      mirrorMedia ? { accountId } : null
-    )
+  const {
+    contentText,
+    mediaUrl,
+    mediaType,
+    mediaId,
+    interactiveReplyId,
+    errorCode,
+    errorTitle,
+    errorDetails,
+  } = await parseMessageContent(
+    message,
+    accessToken,
+    mirrorMedia ? { accountId } : null
+  )
 
   // Resolve swipe-reply context if present. A missing parent is fine —
   // we just store NULL and the UI renders the message without a quote.
@@ -640,6 +683,14 @@ async function processMessage(
         // the column; null for every other content_type so existing inserts
         // behave identically.
         interactive_reply_id: interactiveReplyId,
+        // Non-null only for a `type: 'unsupported'` delivery, where they
+        // hold Meta's reason. Inbound rows are never status='failed', so
+        // the thread's delivery-failure banner (which gates on that) is
+        // unaffected; these are here so the reason survives and can be
+        // queried.
+        error_code: errorCode,
+        error_title: errorTitle,
+        error_details: errorDetails,
       },
       { onConflict: 'conversation_id,message_id', ignoreDuplicates: true }
     )
@@ -920,6 +971,16 @@ async function parseMessageContent(
    * tap with the right affordance. Null for everything else.
    */
   interactiveReplyId: string | null
+  /**
+   * Meta's account of a message it could not hand over, from the
+   * `errors[0]` on a `type: 'unsupported'` delivery. All three are null
+   * for every type we understand. Persisted to `messages.error_code` /
+   * `error_title` / `error_details` — the columns migration 042 added for
+   * failed outbound statuses, which hold the same shape of data.
+   */
+  errorCode: number | null
+  errorTitle: string | null
+  errorDetails: string | null
 }> {
   // getMediaUrl signature is (mediaId, accessToken) — earlier code had
   // the args swapped, so every verification hit an invalid Meta URL and
@@ -931,7 +992,7 @@ async function parseMessageContent(
   // receipt, so the `/api/whatsapp/media/<id>` proxy URL we used to
   // store is a pointer with an expiry date on it — every inbound
   // attachment silently became "Photo unavailable" a month later.
-  // Mirroring stores a durable public URL instead.
+  // Mirroring stores a durable URL instead.
   //
   // The mirror is strictly best-effort. `mirrorInboundMedia` swallows
   // its own failures and returns null, and we fall back to the proxy
@@ -974,12 +1035,26 @@ async function parseMessageContent(
 
   // Default shape — each case overrides only the fields it cares about.
   // Keeps the new `interactiveReplyId` field DRY across every return site.
-  const empty = {
+  const empty: {
+    contentText: string | null
+    mediaUrl: string | null
+    mediaType: string | null
+    mediaId: string | null
+    interactiveReplyId: string | null
+    errorCode: number | null
+    errorTitle: string | null
+    errorDetails: string | null
+  } = {
     contentText: null,
     mediaUrl: null,
     mediaType: null,
     mediaId: null,
     interactiveReplyId: null,
+    // Only the `unsupported` fallback below fills these in; every other
+    // type leaves them null, exactly as before.
+    errorCode: null,
+    errorTitle: null,
+    errorDetails: null,
   }
 
   switch (message.type) {
@@ -1108,11 +1183,30 @@ async function parseMessageContent(
       }
     }
 
-    default:
+    default: {
+      // Meta hands over `type: 'unsupported'` when WhatsApp itself cannot
+      // represent what the customer sent — a view-once photo, a poll, a
+      // disappearing message, or anything from an old or unofficial build.
+      // No content comes with it and there is no endpoint to fetch it
+      // later, so `errors[0]` is the only account of what happened. It was
+      // dropped here, leaving agents with a bare "[Unsupported message
+      // type: unsupported]" and nothing to act on. Keep the reason both in
+      // the visible text and in the same three columns a failed outbound
+      // status uses, so it is readable and queryable (issue #535 added
+      // them for exactly this kind of loss).
+      const reason = message.errors?.[0]
+      const detail =
+        reason?.error_data?.details || reason?.message || reason?.title
       return {
         ...empty,
-        contentText: `[Unsupported message type: ${message.type}]`,
+        contentText: detail
+          ? `[Unsupported message type: ${message.type} — ${detail}]`
+          : `[Unsupported message type: ${message.type}]`,
+        errorCode: reason?.code ?? null,
+        errorTitle: reason?.title ?? null,
+        errorDetails: reason?.error_data?.details ?? reason?.message ?? null,
       }
+    }
   }
 }
 
@@ -1174,7 +1268,9 @@ function contactIdentityPatch(
   // on every inbound message from a contact with no WhatsApp profile
   // name.
   const name = identity.name || identity.waUsername
-  if (name && name !== existing.name) patch.name = name
+  if (name && name !== existing.name && isPlaceholderContactName(existing)) {
+    patch.name = name
+  }
 
   if (identity.waUserId && identity.waUserId !== existing.wa_user_id) {
     patch.wa_user_id = identity.waUserId

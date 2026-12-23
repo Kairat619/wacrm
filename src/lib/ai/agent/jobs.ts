@@ -522,7 +522,7 @@ export async function processAgentJob(
     await finishJob(db, job, 'done', 'skipped: agent is off', now());
     return { kind: 'skipped', reason: 'agent is off' };
   }
-  const aiConfig = await loadAiConfig(db, job.account_id);
+  const aiConfig = await loadAiConfig(job.account_id);
   if (!aiConfig) {
     await finishJob(
       db,

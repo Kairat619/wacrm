@@ -7,6 +7,11 @@ import {
   type WebhookProcessingResult,
   type WhatsAppWebhookEntry,
 } from './webhook-processor';
+import {
+  signerFromStamp,
+  signerStamp,
+  type WebhookSigner,
+} from './webhook-signature';
 
 /**
  * Durable record of each verified webhook delivery (migration 061).
@@ -22,9 +27,12 @@ import {
 
 export type WebhookPayload = { entry?: WhatsAppWebhookEntry[] };
 
+/** What is stored: Meta's payload plus which app signed it. */
+type StoredPayload = WebhookPayload & { _signer?: string };
+
 interface ClaimedEvent {
   id: string;
-  payload: WebhookPayload;
+  payload: StoredPayload;
   attempts: number;
 }
 
@@ -36,7 +44,10 @@ const RETRY_MAX_MS = 30 * 60_000;
 export const DONE_RETENTION_DAYS = 7;
 export const FAILED_RETENTION_DAYS = 30;
 
-type Process = (payload: WebhookPayload) => Promise<WebhookProcessingResult>;
+type Process = (
+  payload: WebhookPayload,
+  signer: WebhookSigner
+) => Promise<WebhookProcessingResult>;
 
 /**
  * Save a delivery. Returns its id on first sight, `null` id when the identical
@@ -46,17 +57,32 @@ type Process = (payload: WebhookPayload) => Promise<WebhookProcessingResult>;
 export async function persistWebhookEvent(
   db: SupabaseClient,
   payloadHash: string,
-  payload: WebhookPayload
+  payload: WebhookPayload,
+  signer: WebhookSigner
 ): Promise<{ id: string | null; error: string | null }> {
   const { data, error } = await db
     .from('webhook_events')
     .upsert(
-      { payload_hash: payloadHash, payload },
+      {
+        payload_hash: payloadHash,
+        payload: { ...payload, _signer: signerStamp(signer) },
+      },
       { onConflict: 'payload_hash', ignoreDuplicates: true }
     )
     .select('id');
   if (error) return { id: null, error: error.message };
   return { id: data?.[0]?.id ?? null, error: null };
+}
+
+function processStored(
+  { _signer, ...payload }: StoredPayload,
+  process: Process
+): Promise<WebhookProcessingResult> {
+  const signer = signerFromStamp(_signer);
+  if (!signer) {
+    throw new Error('the Meta app that signed this event is not in META_APP_SECRET here');
+  }
+  return process(payload, signer);
 }
 
 async function settle(
@@ -141,7 +167,7 @@ export async function runWebhookEvent(
 ): Promise<void> {
   try {
     for (const event of await claim(db, 1, id)) {
-      await settle(db, event, () => process(event.payload));
+      await settle(db, event, async () => processStored(event.payload, process));
     }
   } catch (error) {
     logEvent('error', 'webhook.run_failed', { event_id: id, error });
@@ -156,7 +182,7 @@ export async function recoverWebhookEvents(
 ): Promise<number> {
   const events = await claim(db, limit, null);
   for (const event of events) {
-    await settle(db, event, () => process(event.payload));
+    await settle(db, event, async () => processStored(event.payload, process));
   }
   return events.length;
 }

@@ -13,6 +13,7 @@ import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
 import { resolveImportTagIds } from '@/lib/contacts/resolve-import-tags';
 import { addContactTagAndDispatch } from '@/lib/contacts/tag-events';
 import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
+import { parseReferral, type ContactReferralSource } from '@/lib/contacts/referral-source';
 
 /** Row select that embeds the contact's tags for serialization. */
 export const CONTACT_SELECT = '*, contact_tags(tags(*))';
@@ -25,6 +26,8 @@ export interface ApiContact {
   company: string | null;
   avatar_url: string | null;
   tags: { id: string; name: string; color: string }[];
+  referral_source: ContactReferralSource | null;
+  referral_received_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -55,6 +58,8 @@ export function serializeContact(row: Record<string, unknown>): ApiContact {
       .map((j) => j.tags)
       .filter((t): t is NonNullable<RawTagJoin['tags']> => t != null)
       .map((t) => ({ id: t.id, name: t.name, color: t.color })),
+    referral_source: parseReferral(row.referral_source),
+    referral_received_at: (row.referral_received_at as string | null) ?? null,
     created_at: row.created_at as string,
     updated_at: row.updated_at as string,
   };
@@ -159,10 +164,7 @@ export async function findOrCreateContact(
  * Replace a contact's tags to exactly match `tagNames` (case-
  * insensitive; missing tags are created). Pass `[]` to clear all tags.
  * Reuses `resolveImportTagIds` so API and CSV-import tag handling stay
- * consistent — but note its `tagIdByKey` map holds EVERY tag in the
- * account (it loads them all for case-insensitive matching), so the
- * desired set must be derived from the *requested* names only, never
- * from the map's values (#560).
+ * consistent.
  */
 export async function setContactTags(
   db: SupabaseClient,
@@ -171,6 +173,36 @@ export async function setContactTags(
   contactId: string,
   tagNames: string[]
 ): Promise<void> {
+  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, true);
+}
+
+export async function addContactTags(
+  db: SupabaseClient,
+  accountId: string,
+  auditUserId: string,
+  contactId: string,
+  tagNames: string[]
+): Promise<void> {
+  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, false);
+}
+
+async function syncContactTags(
+  db: SupabaseClient,
+  accountId: string,
+  auditUserId: string,
+  contactId: string,
+  tagNames: string[],
+  removeUnrequested: boolean
+): Promise<void> {
+  const { data: owned, error: ownErr } = await db
+    .from('contacts')
+    .select('id')
+    .eq('id', contactId)
+    .eq('account_id', accountId)
+    .maybeSingle();
+  if (ownErr) throw new ContactError('Failed to read contact', 500);
+  if (!owned) throw new ContactError('Contact not found', 404);
+
   const { tagIdByKey } = await resolveImportTagIds(db, {
     accountId,
     userId: auditUserId,
@@ -204,7 +236,9 @@ export async function setContactTags(
   );
 
   const toAdd = [...desired].filter((id) => !existing.has(id));
-  const toRemove = [...existing].filter((id) => !desired.has(id));
+  const toRemove = removeUnrequested
+    ? [...existing].filter((id) => !desired.has(id))
+    : [];
 
   if (toRemove.length > 0) {
     const { error } = await db
@@ -247,19 +281,4 @@ export async function getContactById(
   return serializeContact(data as Record<string, unknown>);
 }
 
-// PostgREST filter values are comma/paren-delimited; strip anything
-// that could break the `.or()` grammar before interpolating a search
-// term. Leaves the characters a phone or name legitimately contains.
-function sanitizeSearch(raw: string): string {
-  return raw.replace(/[^\p{L}\p{N} +@.\-_]/gu, '').trim();
-}
-
-export function contactSearchFilter(rawSearch: string): string | null {
-  const search = sanitizeSearch(rawSearch);
-  if (!search) return null;
-  const namePattern = search.replace(/_/g, '\\_');
-  const conditions = [`name.ilike.*${namePattern}*`];
-  const phoneDigits = search.replace(/\D/g, '');
-  if (phoneDigits) conditions.push(`phone.ilike.*${phoneDigits}*`);
-  return conditions.join(',');
-}
+export { contactSearchFilter } from '@/lib/contacts/search-filter';

@@ -11,7 +11,10 @@
 // and read-only here makes it easy to audit.
 // ============================================================
 
+import { after } from 'next/server';
+
 import { supabaseAdmin } from '@/lib/flows/admin-client';
+import { ApiError } from '@/lib/api/v1/respond';
 
 /** Shape of an `api_keys` row as the auth path consumes it. */
 export interface ApiKeyRow {
@@ -42,7 +45,11 @@ export async function findActiveKeyByHash(
 
   if (error) {
     console.error('[api-keys/store] lookup error:', error.message);
-    return null;
+    throw new ApiError(
+      'unavailable',
+      'API key verification is temporarily unavailable; retry shortly',
+      503
+    );
   }
   if (!data) return null;
 
@@ -78,17 +85,19 @@ export async function getAccountName(
  * path — a failed update just means the "last used" column lags;
  * it must never fail the request the caller is actually making.
  */
-export function touchLastUsed(id: string): void {
-  void supabaseAdmin()
-    .from('api_keys')
-    .update({ last_used_at: new Date().toISOString() })
-    .eq('id', id)
-    .then(({ error }) => {
-      if (error) {
-        console.warn(
-          '[api-keys/store] last_used_at bump failed:',
-          error.message
-        );
-      }
-    });
+export function touchLastUsed(id: string, accountId: string): void {
+  const usedAt = new Date().toISOString();
+  after(async () => {
+    const { error } = await supabaseAdmin()
+      .from('api_keys')
+      .update({ last_used_at: usedAt })
+      .eq('id', id)
+      .eq('account_id', accountId);
+    if (error) {
+      console.warn(
+        '[api-keys/store] last_used_at bump failed:',
+        error.message
+      );
+    }
+  });
 }

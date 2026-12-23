@@ -40,6 +40,8 @@ const h = vi.hoisted(() => ({
     /** Patches applied to an existing `contacts` row. */
     contactUpdates: [] as Record<string, unknown>[],
     whatsappConfigLookups: [] as { columns: string; value: unknown }[],
+    configRegisteredAt: '2026-01-01T00:00:00.000Z' as string | null,
+    configUpdates: [] as { patch: Record<string, unknown>; filters: [string, string, unknown][] }[],
     /** broadcast_recipients row the status webhook targets. */
     broadcastRecipient: null as { id: string; status: string } | null,
     /** Patches applied to that broadcast_recipients row. */
@@ -68,9 +70,11 @@ vi.mock('@supabase/supabase-js', () => ({
                 return Promise.resolve({
                   data: [
                     {
+                      id: 'cfg-1',
                       account_id: 'acc-1',
                       user_id: 'user-1',
                       access_token: 'enc',
+                      registered_at: h.state.configRegisteredAt,
                       mirror_inbound_media: h.state.mirrorInboundMedia,
                     },
                   ],
@@ -78,6 +82,16 @@ vi.mock('@supabase/supabase-js', () => ({
                 })
               },
             }),
+            update: (patch: Record<string, unknown>) => {
+              const filters: [string, string, unknown][] = []
+              h.state.configUpdates.push({ patch, filters })
+              const chain = {
+                eq: (column: string, value: unknown) => (filters.push(['eq', column, value]), chain),
+                is: (column: string, value: unknown) => (filters.push(['is', column, value]), chain),
+                then: (resolve: (r: { error: null }) => unknown) => resolve({ error: null }),
+              }
+              return chain
+            },
           }
         case 'conversations':
           // findOrCreateConversation: select().eq().eq().order().limit()
@@ -120,11 +134,18 @@ vi.mock('@supabase/supabase-js', () => ({
                     limit: () =>
                       Promise.resolve({ data: [], error: null }),
                   }),
+                  then: (resolve: (r: unknown) => unknown) =>
+                    resolve({
+                      data: h.state.broadcastRecipient
+                        ? [{ id: h.state.broadcastRecipient.id }]
+                        : [],
+                      error: null,
+                    }),
                 }),
               }),
             }),
             update: (patch: Record<string, unknown>) => ({
-              eq: () => ({
+              in: () => ({
                 in: (_column: string, allowed: string[]) => ({
                   select: () => {
                     const row = h.state.broadcastRecipient
@@ -163,6 +184,10 @@ vi.mock('@supabase/supabase-js', () => ({
                   select: () => ({
                     maybeSingle: () =>
                       Promise.resolve({ data: null, error: null }),
+                  }),
+                  is: () => ({
+                    select: () =>
+                      Promise.resolve({ data: [{ id: 'contact-1' }], error: null }),
                   }),
                 }),
               }
@@ -226,9 +251,6 @@ vi.mock('@supabase/supabase-js', () => ({
             h.state.storageUploads.push({ bucket, path, options })
             return Promise.resolve({ error: h.state.storageUploadError })
           },
-          getPublicUrl: (path: string) => ({
-            data: { publicUrl: `https://cdn.test/${bucket}/${path}` },
-          }),
         }
       },
     },
@@ -255,7 +277,7 @@ vi.mock('@/lib/contacts/dedupe', () => ({
 }))
 
 vi.mock('@/lib/whatsapp/webhook-signature', () => ({
-  verifyMetaWebhookSignature: () => true,
+  verifyMetaWebhookSignature: () => ({ secret: 'app-secret', hasOtherApps: false }),
 }))
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
   isTemplateWebhookField: (field: string) =>
@@ -383,6 +405,8 @@ beforeEach(() => {
   h.state.contactInserts = []
   h.state.contactUpdates = []
   h.state.whatsappConfigLookups = []
+  h.state.configRegisteredAt = '2026-01-01T00:00:00.000Z'
+  h.state.configUpdates = []
   h.state.broadcastRecipient = null
   h.state.recipientUpdates = []
   mockFindExistingContact.mockResolvedValue({
@@ -447,6 +471,32 @@ describe('inbound webhook: idempotent insert (#367)', () => {
     expect(h.runAutomationsForTrigger).not.toHaveBeenCalled()
     expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('inbound webhook: registration inferred from delivery (#775)', () => {
+  it('marks a number registered when Meta delivers its first message and wacrm never registered it', async () => {
+    h.state.configRegisteredAt = null
+
+    await runWebhook()
+
+    expect(h.state.configUpdates).toHaveLength(1)
+    expect(h.state.configUpdates[0].patch).toMatchObject({
+      status: 'connected',
+      last_registration_error: null,
+    })
+    expect(typeof h.state.configUpdates[0].patch.registered_at).toBe('string')
+    expect(h.state.configUpdates[0].filters).toEqual([
+      ['eq', 'id', 'cfg-1'],
+      ['is', 'registered_at', null],
+    ])
+    expect(h.state.upsertCalls).toHaveLength(1)
+  })
+
+  it('leaves an already registered number alone', async () => {
+    await runWebhook()
+
+    expect(h.state.configUpdates).toHaveLength(0)
   })
 })
 
@@ -524,6 +574,62 @@ describe('inbound webhook: template quick-reply buttons (#478)', () => {
   })
 })
 
+describe('inbound webhook: unsupported messages keep Meta’s reason', () => {
+  // Meta sends `type: 'unsupported'` with no content and an `errors[0]`
+  // saying why — the only account of what the customer sent, since there
+  // is no endpoint to fetch the original afterwards.
+  const unsupported = {
+    id: 'wamid.UNSUP1',
+    from: '15551230000',
+    timestamp: '1700000000',
+    type: 'unsupported',
+    errors: [
+      {
+        code: 131051,
+        title: 'Unsupported message type',
+        message: 'Message type is not currently supported.',
+        error_data: { details: 'Message type is not currently supported.' },
+      },
+    ],
+  }
+
+  it('stores the reason in the text and in the error columns', async () => {
+    await runWebhook(unsupported)
+
+    expect(h.state.upsertCalls[0].row).toMatchObject({
+      content_text:
+        '[Unsupported message type: unsupported — Message type is not currently supported.]',
+      error_code: 131051,
+      error_title: 'Unsupported message type',
+      error_details: 'Message type is not currently supported.',
+      // Inbound rows stay 'delivered' so the thread's delivery-failure
+      // banner — which gates on status 'failed' — is not triggered.
+      status: 'delivered',
+    })
+  })
+
+  it('falls back to the bare placeholder when Meta sends no errors', async () => {
+    await runWebhook({ ...unsupported, errors: undefined })
+
+    expect(h.state.upsertCalls[0].row).toMatchObject({
+      content_text: '[Unsupported message type: unsupported]',
+      error_code: null,
+      error_title: null,
+      error_details: null,
+    })
+  })
+
+  it('leaves the error columns null for an ordinary text message', async () => {
+    await runWebhook()
+
+    expect(h.state.upsertCalls[0].row).toMatchObject({
+      error_code: null,
+      error_title: null,
+      error_details: null,
+    })
+  })
+})
+
 describe('inbound webhook: inbound media is mirrored (#466)', () => {
   const IMAGE_MESSAGE = {
     id: 'wamid.IMG1',
@@ -543,7 +649,7 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
     )
     expect(h.state.upsertCalls[0].row).toMatchObject({
       media_url:
-        'https://cdn.test/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+        '/api/media/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
       // Meta's MIME type used to be discarded outright (`void mediaType`).
       media_type: 'image/jpeg',
     })
@@ -884,6 +990,61 @@ describe('inbound webhook: contact name backfill (#519 regression guard)', () =>
     expect(h.state.contactUpdates).toHaveLength(0)
   })
 
+  it('keeps a saved name when the WhatsApp profile name differs', async () => {
+    mockFindExistingContact.mockResolvedValue({
+      id: 'contact-1',
+      name: 'Ada (VIP, calls Mondays)',
+      phone: '15551230000',
+    })
+
+    await runWebhook()
+
+    expect(h.state.contactUpdates).toHaveLength(0)
+  })
+
+  it('keeps a saved name while still recording the WhatsApp user id', async () => {
+    mockFindExistingContact.mockResolvedValue({
+      id: 'contact-1',
+      name: 'Ada (VIP, calls Mondays)',
+      phone: '15551230000',
+    })
+
+    await runWebhook(
+      { ...TEXT_MESSAGE, from_user_id: 'US.13491208655302741918' },
+      LEGACY_CONTACTS,
+    )
+
+    expect(h.state.contactUpdates).toHaveLength(1)
+    expect(h.state.contactUpdates[0]).toMatchObject({
+      wa_user_id: 'US.13491208655302741918',
+    })
+    expect(h.state.contactUpdates[0]).not.toHaveProperty('name')
+  })
+
+  it('names a contact that only had its phone number as a name', async () => {
+    mockFindExistingContact.mockResolvedValue({
+      id: 'contact-1',
+      name: '+1 555 123 0000',
+      phone: '15551230000',
+    })
+
+    await runWebhook()
+
+    expect(h.state.contactUpdates[0]).toMatchObject({ name: 'Ada' })
+  })
+
+  it('names a contact saved without a name', async () => {
+    mockFindExistingContact.mockResolvedValue({
+      id: 'contact-1',
+      name: null,
+      phone: '15551230000',
+    })
+
+    await runWebhook()
+
+    expect(h.state.contactUpdates[0]).toMatchObject({ name: 'Ada' })
+  })
+
   it('does adopt a username when that is all Meta gives us', async () => {
     mockFindExistingContact.mockResolvedValue({
       id: 'contact-1',
@@ -896,6 +1057,53 @@ describe('inbound webhook: contact name backfill (#519 regression guard)', () =>
     ])
 
     expect(h.state.contactUpdates[0]).toMatchObject({ name: 'ada' })
+  })
+})
+
+describe('inbound webhook: Click-to-WhatsApp referral source (#725)', () => {
+  const REFERRAL_MESSAGE = {
+    ...TEXT_MESSAGE,
+    referral: {
+      source_type: 'ad',
+      source_id: '120200000000000',
+      source_url: 'https://fb.me/3cr4Wqqkv',
+      headline: 'Spring sale',
+      ctwa_clid: 'ARAkLkA8rmlFeiCktEJQ',
+    },
+  }
+
+  it('stores the referral as the first-touch source', async () => {
+    await runWebhook(REFERRAL_MESSAGE)
+
+    expect(h.state.contactUpdates).toContainEqual({
+      referral_source: {
+        source_type: 'ad',
+        source_id: '120200000000000',
+        source_url: 'https://fb.me/3cr4Wqqkv',
+        headline: 'Spring sale',
+        ctwa_clid: 'ARAkLkA8rmlFeiCktEJQ',
+      },
+      referral_received_at: '2023-11-14T22:13:20.000Z',
+    })
+  })
+
+  it('leaves an existing first-touch source alone', async () => {
+    mockFindExistingContact.mockResolvedValue({
+      id: 'contact-1',
+      name: 'Ada',
+      phone: '15551230000',
+      referral_source: { source_type: 'post', headline: 'Earlier post' },
+    })
+
+    await runWebhook(REFERRAL_MESSAGE)
+
+    expect(h.state.contactUpdates).toHaveLength(0)
+  })
+
+  it('writes nothing for a message without a referral', async () => {
+    await runWebhook()
+
+    expect(h.state.contactUpdates).toHaveLength(0)
   })
 })
 
@@ -926,6 +1134,7 @@ describe('template-lifecycle webhooks: WABA id is threaded to the handler (#534)
       field: 'message_template_status_update',
       value,
       wabaId: 'WABA-1',
+      signer: { secret: 'app-secret', hasOtherApps: false },
     })
     // A template event must not fall through to the messaging branch.
     expect(h.state.upsertCalls).toHaveLength(0)
@@ -1141,7 +1350,7 @@ describe('status webhook: scoped to the receiving number', () => {
     await runStatusWebhook(DELIVERED)
 
     expect(h.state.whatsappConfigLookups).toEqual([
-      { columns: 'account_id', value: 'pn-1' },
+      { columns: '*', value: 'pn-1' },
     ])
     expect(h.applyMessageStatus).toHaveBeenCalledWith(
       expect.anything(),

@@ -5,7 +5,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 
-import { metaErrorFromResponse } from '@/lib/whatsapp/meta-api';
+import { fetchMetaMedia } from '@/lib/whatsapp/meta-api';
 
 /** Generous because this streams to disk, unlike the proxy's in-memory read. */
 const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
@@ -36,16 +36,11 @@ export async function downloadToFile(args: {
 }): Promise<DownloadedFile> {
   const { downloadUrl, accessToken, destPath, maxBytes } = args;
 
-  const response = await fetch(downloadUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw await metaErrorFromResponse(
-      response,
-      `Media download failed: ${response.status}`
-    );
-  }
+  const response = await fetchMetaMedia(
+    downloadUrl,
+    accessToken,
+    AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)
+  );
   if (!response.body) throw new Error('Media download returned no body');
 
   const hash = createHash('sha256');

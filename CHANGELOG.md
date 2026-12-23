@@ -9,6 +9,48 @@ Versions follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Pre-1.0, `MINOR` bumps cover new modules; `PATCH` bumps cover bug fixes
 and polish.
 
+## [Unreleased]
+
+Please install this update soon.
+
+> **Migration required, in two steps.** Follow
+> `docs/upgrade-2026-12/README.md`. Apply 078 to 087 **before** updating the
+> code, and 088 to 095 **after** the new version is running. If the second
+> group runs while the old version is still up, sending messages stops until
+> the new version is live. Make a database backup before you start.
+>
+> These are the upstream project's migrations 055 to 074, renumbered because
+> this fork already uses 060 to 077.
+
+### What you may notice
+
+- **093 can stop with a message.** It does so when a conversation points
+  to a contact of another account. Nothing is changed in that case. The
+  message shows how to find those conversations; correct them and run
+  093 again.
+- **094 switches off webhooks** made by people who are no longer in the
+  account, and removes open invitations that were not made by a current
+  owner or admin. Switch a webhook on again, or send a new invitation,
+  if you still need it.
+- **API keys now stop when their maker is removed or is no longer an
+  admin.** Existing keys like that keep working, and 094 lists them in a
+  warning so you can revoke the ones you do not need.
+- **Going back to an older version:** 095 hides columns that older
+  versions read. Give that access back in the database before you start
+  an older version.
+
+### Fixed
+
+- Stored tokens and keys can no longer be read or written from the
+  browser, only by the server.
+- Steps of an automation can no longer form a loop, and waiting
+  automations of different accounts now take turns.
+- Conversations, deals, tags, custom fields and replies can only point to
+  rows of their own account.
+- Someone who is removed or is no longer an admin loses their open
+  invitations, webhooks and API keys.
+- Replies from outside servers have a size limit.
+
 ## [0.8.1] — 2026-07-10
 
 Fixes inbound chats fragmenting into multiple threads for the same
@@ -321,7 +363,7 @@ always did.
   Existing deals keep the currency they were saved with — totals are
   shown in the account default with no exchange-rate conversion (one
   currency per account). Full guide:
-  [Default currency](https://wacrm.tech/docs/settings#deals).
+  [Default currency](https://fabulacrm.tech/docs/settings#deals).
 - **Members tab in Settings.** The user-facing surface for the
   multi-user APIs below, available to everyone (no beta flag). From
   Settings → **Members** an admin or owner can: see who's on the
@@ -330,7 +372,7 @@ always did.
   expiry), revoke pending invites, change a member's role, remove a
   member, and — as owner — transfer ownership. Recipients accept via
   a public `/join/[token]` page. Full guide:
-  [Members docs](https://wacrm.tech/docs/members).
+  [Members docs](https://fabulacrm.tech/docs/members).
 - **Account & member management API** — server-side endpoints
   backing the Members tab. All routes are role-gated and
   return Supabase-RLS-scoped data.

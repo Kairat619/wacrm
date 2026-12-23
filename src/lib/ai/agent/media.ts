@@ -94,6 +94,7 @@ export function createMediaLoader(
       const { buffer, contentType } = await downloadMedia({
         downloadUrl: info.url,
         accessToken: tokenValue,
+        maxBytes,
       });
       if (buffer.byteLength > maxBytes) return null;
       return {

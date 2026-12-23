@@ -51,32 +51,69 @@ function signatureMatches(rawBody: string, signatureHeader: string, secret: stri
   return crypto.timingSafeEqual(a, b)
 }
 
+export interface WebhookSigner {
+  secret: string
+  hasOtherApps: boolean
+}
+
 export function verifyMetaWebhookSignature(
   rawBody: string,
   signatureHeader: string | null,
-): boolean {
-  const secrets = parseAppSecrets(process.env.META_APP_SECRET)
+): WebhookSigner | null {
+  const secrets = [...new Set(parseAppSecrets(process.env.META_APP_SECRET))]
   if (secrets.length === 0) {
     console.error(
       '[webhook] META_APP_SECRET is not set — rejecting request. ' +
         'Configure the env var (Meta → App Settings → Basic → App Secret) ' +
         'to enable signature verification.',
     )
-    return false
+    return null
   }
 
-  if (!signatureHeader) return false
-  if (!signatureHeader.startsWith('sha256=')) return false
+  if (!signatureHeader) return null
+  if (!signatureHeader.startsWith('sha256=')) return null
 
   // Deliberately no early return inside the loop's compare: every
   // candidate is checked with timingSafeEqual, and the loop cost is
   // proportional to the number of configured apps (public knowledge
   // from the operator's point of view), not to the secret contents.
-  let ok = false
+  let signingSecret: string | null = null
   for (const secret of secrets) {
-    if (signatureMatches(rawBody, signatureHeader, secret)) ok = true
+    if (signatureMatches(rawBody, signatureHeader, secret)) signingSecret = secret
   }
-  return ok
+  if (signingSecret === null) return null
+  return { secret: signingSecret, hasOtherApps: secrets.length > 1 }
+}
+
+/** Stamp for a delivery received while a single Meta app was configured. */
+const SOLE_APP = 'sole-app'
+
+/**
+ * What to store with a delivery so it can be replayed under the same signer,
+ * without saving the secret itself. With one app configured there is nothing to
+ * tell apart, so the background worker can replay without META_APP_SECRET.
+ */
+export function signerStamp(signer: WebhookSigner): string {
+  if (!signer.hasOtherApps) return SOLE_APP
+  return crypto
+    .createHash('sha256')
+    .update(`webhook-signer:${signer.secret}`)
+    .digest('hex')
+}
+
+/**
+ * The signer of a stored event, or null when it can't be established. Events
+ * saved before stamps existed are refused only when several apps are configured.
+ */
+export function signerFromStamp(stamp: string | undefined): WebhookSigner | null {
+  if (stamp === SOLE_APP) return { secret: '', hasOtherApps: false }
+  const secrets = [...new Set(parseAppSecrets(process.env.META_APP_SECRET))]
+  if (!stamp) {
+    return secrets.length > 1 ? null : { secret: secrets[0] ?? '', hasOtherApps: false }
+  }
+  const secret = secrets.find((s) => signerStamp({ secret: s, hasOtherApps: true }) === stamp)
+  // Several apps were configured when this arrived, so the account check applies.
+  return secret ? { secret, hasOtherApps: true } : null
 }
 
 export function verifyTokenMatches(stored: string, presented: string): boolean {

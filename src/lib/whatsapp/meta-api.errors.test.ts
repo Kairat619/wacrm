@@ -85,7 +85,7 @@ describe('media read path', () => {
     )
 
     const error = await downloadMedia({
-      downloadUrl: 'https://cdn.test/file',
+      downloadUrl: 'https://lookaside.fbsbx.com/file',
       accessToken: 'token',
     }).catch((e) => e)
 
@@ -99,7 +99,7 @@ describe('media read path', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 500 })))
 
     await expect(
-      downloadMedia({ downloadUrl: 'https://cdn.test/file', accessToken: 'token' }),
+      downloadMedia({ downloadUrl: 'https://lookaside.fbsbx.com/file', accessToken: 'token' }),
     ).rejects.toThrow('Media download failed: 500')
   })
 
@@ -121,14 +121,14 @@ describe('media read path', () => {
 
   it('applies a time limit to both media requests', async () => {
     const fetchMock = vi.fn(async (url: string) =>
-      url.includes('graph.facebook.com')
-        ? jsonResponse(200, { url: 'https://cdn.test/file', mime_type: 'image/png' })
+      String(url).includes('graph.facebook.com')
+        ? jsonResponse(200, { url: 'https://lookaside.fbsbx.com/file', mime_type: 'image/png' })
         : new Response('bytes'),
     )
     vi.stubGlobal('fetch', fetchMock)
 
     await getMediaUrl({ mediaId: '1', accessToken: 'token' })
-    await downloadMedia({ downloadUrl: 'https://cdn.test/file', accessToken: 'token' })
+    await downloadMedia({ downloadUrl: 'https://lookaside.fbsbx.com/file', accessToken: 'token' })
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     for (const [, init] of fetchMock.mock.calls as unknown as [string, RequestInit][]) {

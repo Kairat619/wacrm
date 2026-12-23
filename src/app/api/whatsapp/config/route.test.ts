@@ -65,6 +65,11 @@ function makeSupabaseMock() {
 
   return {
     auth: {
+      getSession: vi.fn(async () =>
+        signedIn
+          ? { data: { session: { access_token: 'test-token' } }, error: null }
+          : { data: { session: null }, error: null },
+      ),
       getUser: vi.fn(async () =>
         signedIn
           ? { data: { user: { id: 'user-1' } }, error: null }
@@ -83,7 +88,8 @@ vi.mock('@/lib/supabase/server', () => ({
 
 const serviceRole = vi.hoisted(() => ({ lookups: 0 }))
 
-vi.mock('@supabase/supabase-js', () => ({
+vi.mock('@supabase/supabase-js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   createClient: vi.fn(() => ({
     from: vi.fn((table: string) => {
       serviceRole.lookups += 1

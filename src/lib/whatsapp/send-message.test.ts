@@ -292,6 +292,23 @@ const TEMPLATE_ROW = {
   created_at: '2026-01-01T00:00:00Z',
 };
 
+describe('sendMessageToConversation — reply target', () => {
+  it('refuses a reply to a message outside the conversation before Meta', async () => {
+    sendTemplateMessage.mockClear();
+    const captured: CapturedWrites = {};
+    await expect(
+      sendMessageToConversation(sendPathDb([TEMPLATE_ROW], captured), 'acct-1', {
+        conversationId: 'cv-1',
+        messageType: 'template',
+        templateName: 'order_update',
+        replyToMessageId: 'msg-elsewhere',
+      })
+    ).rejects.toThrow(/reply_to_message_id not found/);
+    expect(sendTemplateMessage).not.toHaveBeenCalled();
+    expect(captured.message).toBeUndefined();
+  });
+});
+
 describe('sendMessageToConversation — template persistence (#483)', () => {
   it('stores the substituted body when the caller sends no text', async () => {
     const captured: CapturedWrites = {};

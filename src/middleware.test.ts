@@ -232,6 +232,52 @@ describe("middleware — concurrent requests with one session", () => {
   });
 });
 
+describe("middleware — routes that verify the session themselves", () => {
+  const cookieExpiringIn = (seconds: number) => {
+    const session = {
+      access_token: "token",
+      expires_at: Math.floor(Date.now() / 1000) + seconds,
+    };
+    const value = Buffer.from(JSON.stringify(session)).toString("base64url");
+    return `sb-test-auth-token=base64-${value}`;
+  };
+  const call = (path: string, cookie: string) =>
+    middleware(new NextRequest(`https://app.test${path}`, { headers: { cookie } }));
+
+  it.each(["/api/whatsapp/send", "/api/media/chat-media/account-1/a.ogg"])(
+    "doesn't check a fresh session twice for %s",
+    async (path) => {
+      const res = await call(path, cookieExpiringIn(3600));
+      expect(res.headers.get("x-middleware-next")).toBe("1");
+      expect(getUserCalls).toBe(0);
+    },
+  );
+
+  it("still renews a session that is about to expire", async () => {
+    mockUser = { id: "user-1" };
+    refreshedCookies = [ROTATED];
+    const res = await call("/api/whatsapp/send", cookieExpiringIn(60));
+    expect(getUserCalls).toBe(1);
+    expect(res.cookies.get(ROTATED.name)?.value).toBe(ROTATED.value);
+  });
+
+  it("still refuses a send without a session", async () => {
+    const res = await middleware(
+      new NextRequest("https://app.test/api/whatsapp/send"),
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it.each(["/api/whatsapp/config", "/api/whatsapp/send/other", "/en/inbox"])(
+    "keeps the full check for %s",
+    async (path) => {
+      mockUser = { id: "user-1" };
+      await call(path, cookieExpiringIn(3600));
+      expect(getUserCalls).toBe(1);
+    },
+  );
+});
+
 describe("middleware — every dashboard route requires a session", () => {
   // Read the route group rather than hard-coding a list, so a new page added
   // under src/app/[locale]/(dashboard)/ fails here until it is added to

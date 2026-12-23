@@ -1,3 +1,4 @@
+import { AuthRetryableFetchError } from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // getCurrentAccount resolves the caller's account context. The
@@ -18,12 +19,34 @@ interface BuilderCall {
   eqArgs: [string, unknown][];
 }
 
+/** An access token whose payload names `sub`; the signature is never read. */
+function tokenFor(sub: string): string {
+  const payload = Buffer.from(JSON.stringify({ sub })).toString("base64url");
+  return `header.${payload}.signature`;
+}
+
 function makeClient(opts: {
   user: { id: string } | null;
   userErr?: unknown;
+  sessionErr?: unknown;
+  /** Defaults to a token for `user`; null means no session. */
+  accessToken?: string | null;
   byTable: Record<string, { data: unknown; error: unknown }>;
 }) {
   const calls: BuilderCall[] = [];
+  const accessToken =
+    opts.accessToken === undefined
+      ? opts.user && tokenFor(opts.user.id)
+      : opts.accessToken;
+  const getUser = vi.fn<
+    (jwt?: string) => Promise<{
+      data: { user: { id: string } | null };
+      error: unknown;
+    }>
+  >(async () => ({
+    data: { user: opts.user },
+    error: opts.userErr ?? null,
+  }));
 
   const from = (table: string) => {
     const call: BuilderCall = { table, eqArgs: [] };
@@ -48,13 +71,17 @@ function makeClient(opts: {
 
   return {
     calls,
+    getUser,
     client: {
       auth: {
-        getUser: () =>
+        getSession: () =>
           Promise.resolve({
-            data: { user: opts.user },
-            error: opts.userErr ?? null,
+            data: {
+              session: accessToken ? { access_token: accessToken } : null,
+            },
+            error: opts.sessionErr ?? null,
           }),
+        getUser,
       },
       from,
     },
@@ -66,9 +93,15 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: () => createClient(),
 }));
 
-const { getCurrentAccount, UnauthorizedError, ForbiddenError } = await import(
-  "./account"
-);
+const {
+  getCurrentAccount,
+  getCurrentMember,
+  requireMemberRole,
+  toErrorResponse,
+  AuthUnavailableError,
+  UnauthorizedError,
+  ForbiddenError,
+} = await import("./account");
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -172,5 +205,107 @@ describe("getCurrentAccount", () => {
     await expect(getCurrentAccount()).rejects.toThrow(
       "Profile is not linked to an account",
     );
+  });
+});
+
+describe("getCurrentMember", () => {
+  const member = {
+    profiles: {
+      data: { account_id: "acct-1", account_role: "agent" },
+      error: null,
+    },
+  };
+
+  it("reads the profile while the session is being verified", async () => {
+    const { client, calls, getUser } = makeClient({
+      user: { id: "user-1" },
+      byTable: member,
+    });
+    let profileAskedBeforeVerified = false;
+    getUser.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      profileAskedBeforeVerified = calls.length > 0;
+      return { data: { user: { id: "user-1" } }, error: null };
+    });
+    createClient.mockReturnValue(client);
+
+    await expect(getCurrentMember()).resolves.toMatchObject({
+      userId: "user-1",
+      accountId: "acct-1",
+      role: "agent",
+    });
+    expect(profileAskedBeforeVerified).toBe(true);
+    expect(getUser).toHaveBeenCalledWith(tokenFor("user-1"));
+    expect(calls.map((c) => c.table)).toEqual(["profiles"]);
+  });
+
+  it("refuses a token Supabase rejects, even though the profile was found", async () => {
+    const { client } = makeClient({
+      user: null,
+      userErr: new Error("invalid JWT"),
+      accessToken: tokenFor("user-1"),
+      byTable: member,
+    });
+    createClient.mockReturnValue(client);
+    await expect(getCurrentMember()).rejects.toBeInstanceOf(UnauthorizedError);
+  });
+
+  it("uses the verified id when the token claims another user", async () => {
+    const { client, calls } = makeClient({
+      user: { id: "user-1" },
+      accessToken: tokenFor("someone-else"),
+      byTable: member,
+    });
+    createClient.mockReturnValue(client);
+
+    const ctx = await getCurrentMember();
+
+    expect(ctx.userId).toBe("user-1");
+    expect(calls.at(-1)?.eqArgs).toEqual([["user_id", "user-1"]]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("waits for the verified id when the token can't be read", async () => {
+    const { client, calls } = makeClient({
+      user: { id: "user-1" },
+      accessToken: "opaque",
+      byTable: member,
+    });
+    createClient.mockReturnValue(client);
+    await getCurrentMember();
+    expect(calls.map((c) => c.eqArgs)).toEqual([[["user_id", "user-1"]]]);
+  });
+
+  it.each([
+    ["verifying", { accessToken: tokenFor("user-1"), userErr: "retryable" }],
+    ["refreshing", { accessToken: null, sessionErr: "retryable" }],
+  ])("answers 503, not 401, when Supabase is down while %s", async (_when, o) => {
+    const down = new AuthRetryableFetchError("fetch failed", 503);
+    const { client } = makeClient({
+      user: null,
+      accessToken: o.accessToken,
+      userErr: "userErr" in o ? down : null,
+      sessionErr: "sessionErr" in o ? down : null,
+      byTable: member,
+    });
+    createClient.mockReturnValue(client);
+
+    const err = await getCurrentMember().catch((e) => e);
+
+    expect(err).toBeInstanceOf(AuthUnavailableError);
+    const res = toErrorResponse(err);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("5");
+  });
+
+  it("enforces the minimum role", async () => {
+    const { client } = makeClient({ user: { id: "user-1" }, byTable: member });
+    createClient.mockReturnValue(client);
+    await expect(requireMemberRole("admin")).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(requireMemberRole("agent")).resolves.toMatchObject({
+      role: "agent",
+    });
   });
 });

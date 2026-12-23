@@ -26,10 +26,14 @@
 // ============================================================
 
 import { NextResponse } from "next/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  isAuthRetryableFetchError,
+  type SupabaseClient,
+} from "@supabase/supabase-js";
 
 import { createClient } from "@/lib/supabase/server";
 import { hasMinRole, isAccountRole, type AccountRole } from "./roles";
+import { claimedUserId } from "./session-cookie";
 import { getT } from "@/lib/i18n/translate";
 
 const t = getT("LibErrors.auth");
@@ -58,6 +62,18 @@ export class ForbiddenError extends Error {
 }
 
 /**
+ * Supabase couldn't be reached to check the session. Kept apart from 401 so a
+ * momentary outage doesn't tell a signed-in user they're logged out.
+ */
+export class AuthUnavailableError extends Error {
+  readonly status = 503 as const;
+  constructor(message = "Authentication service unavailable") {
+    super(message);
+    this.name = "AuthUnavailableError";
+  }
+}
+
+/**
  * Convert one of the typed errors above (or anything else) into a
  * `NextResponse`. Routes can do:
  *
@@ -73,6 +89,12 @@ export function toErrorResponse(err: unknown): NextResponse {
   if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
+  if (err instanceof AuthUnavailableError) {
+    return NextResponse.json(
+      { error: err.message },
+      { status: err.status, headers: { "Retry-After": "5" } },
+    );
+  }
   console.error("[toErrorResponse] uncategorized error:", err);
   return NextResponse.json({ error: t("internal") }, { status: 500 });
 }
@@ -81,7 +103,7 @@ export function toErrorResponse(err: unknown): NextResponse {
 // Account context
 // ------------------------------------------------------------
 
-export interface AccountContext {
+export interface MemberContext {
   /** Supabase SSR client, RLS scoped to the calling user. */
   supabase: SupabaseClient;
   /** `auth.uid()` for the caller. Always defined when this resolves. */
@@ -90,41 +112,63 @@ export interface AccountContext {
   accountId: string;
   /** Caller's role within their account. */
   role: AccountRole;
+}
+
+export interface AccountContext extends MemberContext {
   /** Lightweight account meta — id + name. */
   account: { id: string; name: string };
 }
 
 /**
- * Resolve the caller's user + account + role in one round trip.
+ * Resolve the caller's user + account id + role, without the account's name.
  *
- * Throws `UnauthorizedError` if there's no Supabase session.
- * Throws `ForbiddenError` if the profile is missing account
- * fields (shouldn't happen post-017 migration; defensive guard
- * against profile rows that pre-date the backfill or were
- * inserted by hand).
- *
- * Use `requireRole(min)` instead when the route also needs a
- * minimum-role check — it's a thin wrapper over this.
+ * The profile is read while Supabase verifies the session, using the user id
+ * the token claims. That is safe because the result is only used once the
+ * verified user has the same id, and because the query carries the same token,
+ * so the database rejects a forged one by itself.
  */
-export async function getCurrentAccount(): Promise<AccountContext> {
+export async function getCurrentMember(): Promise<MemberContext> {
   const supabase = await createClient();
 
   const {
-    data: { user },
-    error: userErr,
-  } = await supabase.auth.getUser();
+    data: { session },
+    error: sessionErr,
+  } = await supabase.auth.getSession();
+  if (!session) {
+    if (isAuthRetryableFetchError(sessionErr)) throw new AuthUnavailableError();
+    throw new UnauthorizedError();
+  }
+
+  const loadProfile = (userId: string) =>
+    supabase
+      .from("profiles")
+      .select("account_id, account_role")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+  const claimedId = claimedUserId(session.access_token);
+  const [
+    {
+      data: { user },
+      error: userErr,
+    },
+    earlyProfile,
+  ] = await Promise.all([
+    supabase.auth.getUser(session.access_token),
+    claimedId ? loadProfile(claimedId) : null,
+  ]);
+  if (isAuthRetryableFetchError(userErr)) throw new AuthUnavailableError();
   if (userErr || !user) {
     throw new UnauthorizedError();
   }
 
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("account_id, account_role")
-    .eq("user_id", user.id)
-    .maybeSingle();
+  const { data, error } =
+    earlyProfile && claimedId === user.id
+      ? earlyProfile
+      : await loadProfile(user.id);
 
   if (error) {
-    console.error("[getCurrentAccount] profile fetch error:", error);
+    console.error("[getCurrentMember] profile fetch error:", error);
     throw new ForbiddenError(t("loadContext"));
   }
   if (!data || !data.account_id || !data.account_role) {
@@ -140,6 +184,32 @@ export async function getCurrentAccount(): Promise<AccountContext> {
     throw new ForbiddenError(`Unknown account role: ${data.account_role}`);
   }
 
+  return {
+    supabase,
+    userId: user.id,
+    accountId: data.account_id,
+    role: data.account_role,
+  };
+}
+
+/**
+ * Resolve the caller's user + account + role.
+ *
+ * Throws `UnauthorizedError` if there's no Supabase session, and
+ * `AuthUnavailableError` if Supabase can't be reached to check it.
+ * Throws `ForbiddenError` if the profile is missing account
+ * fields (shouldn't happen post-017 migration; defensive guard
+ * against profile rows that pre-date the backfill or were
+ * inserted by hand).
+ *
+ * Use `requireRole(min)` instead when the route also needs a
+ * minimum-role check — it's a thin wrapper over this. Routes that
+ * don't need `account.name` can use `getCurrentMember` /
+ * `requireMemberRole` and save a query.
+ */
+export async function getCurrentAccount(): Promise<AccountContext> {
+  const member = await getCurrentMember();
+
   // Load the account with a plain point lookup by id rather than an
   // embedded FK join (`account:accounts!inner(...)`). The embed forces
   // PostgREST to resolve the profiles.account_id → accounts.id
@@ -150,10 +220,10 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   // and takes down the entire account context (issue #294). A lookup by
   // id needs no relationship inference and is gated by the same accounts
   // RLS, so it stays robust against cache staleness and older schemas.
-  const { data: account, error: accountErr } = await supabase
+  const { data: account, error: accountErr } = await member.supabase
     .from("accounts")
     .select("id, name")
-    .eq("id", data.account_id)
+    .eq("id", member.accountId)
     .maybeSingle();
 
   if (accountErr) {
@@ -167,10 +237,7 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   }
 
   return {
-    supabase,
-    userId: user.id,
-    accountId: data.account_id,
-    role: data.account_role,
+    ...member,
     account: { id: account.id, name: account.name },
   };
 }
@@ -184,10 +251,23 @@ export async function getCurrentAccount(): Promise<AccountContext> {
  */
 export async function requireRole(min: AccountRole): Promise<AccountContext> {
   const ctx = await getCurrentAccount();
-  if (!hasMinRole(ctx.role, min)) {
+  assertMinRole(ctx.role, min);
+  return ctx;
+}
+
+/** `requireRole` for routes that don't need the account's name. */
+export async function requireMemberRole(
+  min: AccountRole,
+): Promise<MemberContext> {
+  const ctx = await getCurrentMember();
+  assertMinRole(ctx.role, min);
+  return ctx;
+}
+
+function assertMinRole(role: AccountRole, min: AccountRole): void {
+  if (!hasMinRole(role, min)) {
     throw new ForbiddenError(
       t("requiresRole", { min: t(`roleNames.${min}`) }),
     );
   }
-  return ctx;
 }

@@ -290,13 +290,45 @@ export async function sendMessageToConversation(
 
   const isMediaKind = (MEDIA_KINDS as readonly string[]).includes(messageType);
 
-  // Conversation + contact, account-scoped.
-  const { data: conversation, error: convError } = await db
-    .from('conversations')
-    .select('*, contact:contacts(*)')
-    .eq('id', conversationId)
-    .eq('account_id', accountId)
-    .single();
+  // Everything the send needs, loaded together because no lookup depends on
+  // another. The results are checked one by one below, before Meta is called.
+  const [
+    { data: conversation, error: convError },
+    { data: config, error: configError },
+    replyParent,
+    resolvedTemplate,
+  ] = await Promise.all([
+    // Conversation + contact, account-scoped.
+    db
+      .from('conversations')
+      .select('*, contact:contacts(*)')
+      .eq('id', conversationId)
+      .eq('account_id', accountId)
+      .single(),
+    // WhatsApp config, account-scoped.
+    supabaseAdmin()
+      .from('whatsapp_config')
+      .select('*')
+      .eq('account_id', accountId)
+      .single(),
+    // The reply target must belong to this same conversation — otherwise a
+    // caller could quote messages they can't see by guessing UUIDs.
+    replyToMessageId
+      ? db
+          .from('messages')
+          .select('message_id, conversation_id')
+          .eq('id', replyToMessageId)
+          .eq('conversation_id', conversationId)
+          .maybeSingle()
+      : null,
+    // Template row — needed for the send-builder's header + button
+    // components AND for the body we persist. The lookup tolerates the
+    // en / en_US split so a caller that omits the language still resolves
+    // a row (see resolveTemplateRow).
+    messageType === 'template' && templateName
+      ? resolveTemplateRow(db, accountId, templateName, templateLanguage)
+      : null,
+  ]);
 
   if (convError || !conversation) {
     throw new SendMessageError('not_found', 'Conversation not found', 404);
@@ -324,13 +356,6 @@ export async function sendMessageToConversation(
   const hasValidPhone = resolvedTarget.isPhone;
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
-  // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await supabaseAdmin()
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-
   if (configError || !config) {
     throw new SendMessageError(
       'whatsapp_not_configured',
@@ -357,17 +382,10 @@ export async function sendMessageToConversation(
       });
   }
 
-  // Resolve the reply target to its Meta message_id. The parent must
-  // belong to this same conversation — otherwise a caller could quote
-  // messages they can't see by guessing UUIDs.
+  // Resolve the reply target to its Meta message_id.
   let contextMessageId: string | undefined;
-  if (replyToMessageId) {
-    const { data: parent, error: parentError } = await db
-      .from('messages')
-      .select('message_id, conversation_id')
-      .eq('id', replyToMessageId)
-      .eq('conversation_id', conversationId)
-      .maybeSingle();
+  if (replyParent) {
+    const { data: parent, error: parentError } = replyParent;
 
     if (parentError || !parent) {
       throw new SendMessageError(
@@ -385,28 +403,18 @@ export async function sendMessageToConversation(
     }
   }
 
-  // Template row — needed for the send-builder's header + button
-  // components AND for the body we persist. The lookup tolerates the
-  // en / en_US split so a caller that omits the language still resolves
-  // a row (see resolveTemplateRow).
   let templateRow: MessageTemplate | null = null;
   let sendLanguage = templateLanguage || 'en_US';
-  if (messageType === 'template' && templateName) {
-    const resolved = await resolveTemplateRow(
-      db,
-      accountId,
-      templateName,
-      templateLanguage
-    );
-    if (resolved.malformed) {
+  if (resolvedTemplate) {
+    if (resolvedTemplate.malformed) {
       throw new SendMessageError(
         'template_malformed',
         'Template row is malformed locally — run "Sync from Meta" in Settings to repair it.',
         500
       );
     }
-    templateRow = resolved.row;
-    sendLanguage = resolved.language;
+    templateRow = resolvedTemplate.row;
+    sendLanguage = resolvedTemplate.language;
   }
 
   // Field names MUST match the messages
@@ -641,25 +649,37 @@ export async function sendMessageToConversation(
     messageRowId = messageRecord.id;
   }
 
-  await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
-
   const lastMessageText =
     messageType === 'interactive'
       ? interactivePayloadPreviewText(interactivePayload!)
       : persistedText || `[${messageType}]`;
 
-  await db
-    .from('conversations')
-    .update({
-      last_message_text: lastMessageText,
-      last_message_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', conversationId)
-    .eq('account_id', accountId);
+  // The message row exists now, so the follow-ups can run together.
+  await Promise.all([
+    applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId),
+    db
+      .from('conversations')
+      .update({
+        last_message_text: lastMessageText,
+        last_message_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', conversationId)
+      .eq('account_id', accountId),
+    pauseActiveFlows(accountId, contact.id),
+  ]);
 
-  // Pause any active Flow run for this contact — the agent stepping in
-  // is the strongest "yield, human is here" signal. Best-effort.
+  return { messageId: messageRowId, whatsappMessageId: waMessageId };
+}
+
+/**
+ * Pause any active Flow run for this contact — the agent stepping in
+ * is the strongest "yield, human is here" signal. Best-effort.
+ */
+async function pauseActiveFlows(
+  accountId: string,
+  contactId: string
+): Promise<void> {
   try {
     const { error: pauseErr } = await supabaseAdmin()
       .from('flow_runs')
@@ -669,7 +689,7 @@ export async function sendMessageToConversation(
         end_reason: 'agent_replied',
       })
       .eq('account_id', accountId)
-      .eq('contact_id', contact.id)
+      .eq('contact_id', contactId)
       .eq('status', 'active');
     if (pauseErr) {
       console.error('[flows] pause-on-agent-send failed:', pauseErr.message);
@@ -680,6 +700,4 @@ export async function sendMessageToConversation(
       err instanceof Error ? err.message : err
     );
   }
-
-  return { messageId: messageRowId, whatsappMessageId: waMessageId };
 }

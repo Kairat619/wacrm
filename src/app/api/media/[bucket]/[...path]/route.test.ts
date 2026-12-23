@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/auth/account', () => ({
-  getCurrentAccount: vi.fn(async () => {
+  getCurrentMember: vi.fn(async () => {
     if (h.session === 'none') throw Object.assign(new Error('unauthorized'), { status: 401 })
     return { accountId: ACCOUNT, userId: TEAMMATE }
   }),

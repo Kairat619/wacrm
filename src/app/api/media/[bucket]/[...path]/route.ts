@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account'
+import { getCurrentMember, toErrorResponse } from '@/lib/auth/account'
 import { requireApiKey } from '@/lib/auth/api-context'
 import { toApiErrorResponse } from '@/lib/api/v1/respond'
 import { getT } from '@/lib/i18n/translate'
@@ -30,7 +30,7 @@ async function callerAccountId(
     }
   }
   try {
-    const ctx = await getCurrentAccount()
+    const ctx = await getCurrentMember()
     return { accountId: ctx.accountId }
   } catch (err) {
     return { response: toErrorResponse(err) }

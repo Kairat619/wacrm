@@ -4,13 +4,33 @@ import createMiddleware from 'next-intl/middleware';
 import { NextResponse, type NextRequest } from 'next/server';
 import { routing } from '@/i18n/routing';
 import { locales, type Locale } from '@/i18n/config';
+import { sessionIsFresh } from '@/lib/auth/session-cookie';
 import { shareSessionCheck } from '@/lib/auth/session-single-flight';
 import { logEvent } from '@/lib/observability/log';
 
 const handleI18nRouting = createMiddleware(routing);
 
+/**
+ * Routes that verify the session themselves. For them this middleware only
+ * needs to renew a token that is about to expire; verifying it here as well
+ * would add a second round trip to Supabase. Add a route only if every handler
+ * under it goes through `requireRole`, `requireMemberRole` or similar.
+ */
+function verifiesOwnSession(pathname: string): boolean {
+  return (
+    pathname === '/api/whatsapp/send' || pathname.startsWith('/api/media/')
+  );
+}
+
 export async function middleware(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
+
+  if (
+    verifiesOwnSession(request.nextUrl.pathname) &&
+    sessionIsFresh(request.cookies.getAll())
+  ) {
+    return supabaseResponse;
+  }
 
   // Parallel requests holding the same session share one check, so they can't
   // each try to rotate the same refresh token. See session-single-flight.ts.

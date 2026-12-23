@@ -128,6 +128,7 @@ function makeSupabaseMock() {
 
   return {
     auth: {
+      getSession: vi.fn(async () => ({ data: { session: { access_token: 'test-token' } }, error: null })),
       getUser: vi.fn(async () => ({
         data: { user: { id: 'user-1' } },
         error: null,
@@ -333,5 +334,47 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
 
     expect(res.status).toBe(200)
     expect(sendTemplateMessage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('POST /api/whatsapp/send — conversation_id path', () => {
+  beforeEach(() => {
+    messageInserts.length = 0
+    existingConversation = null
+    createdConversation = null
+    callerRole = 'agent'
+    supabaseMock = makeSupabaseMock()
+    sendTemplateMessage.mockClear()
+  })
+
+  const send = () =>
+    postContactTemplate({ contact_id: undefined, conversation_id: 'conv-1' })
+
+  it('404s for a conversation outside the account and never reaches Meta', async () => {
+    const res = await send()
+    expect(res.status).toBe(404)
+    expect((await res.json()).error).toBe('Conversation not found')
+    expect(sendTemplateMessage).not.toHaveBeenCalled()
+    expect(messageInserts).toHaveLength(0)
+  })
+
+  it('looks the conversation up once before sending', async () => {
+    existingConversation = {
+      id: 'conv-1',
+      account_id: 'acct-1',
+      contact_id: 'contact-1',
+      contact: CONTACT,
+    }
+    let lookups = 0
+    sendTemplateMessage.mockImplementationOnce(async () => {
+      lookups = supabaseMock.from.mock.calls.filter(
+        ([table]) => table === 'conversations',
+      ).length
+      return { messageId: 'wamid-1' }
+    })
+    const res = await send()
+    expect(res.status).toBe(200)
+    expect((await res.json()).conversation_id).toBe('conv-1')
+    expect(lookups).toBe(1)
   })
 })

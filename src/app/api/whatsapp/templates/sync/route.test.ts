@@ -61,6 +61,7 @@ function makeSupabaseMock() {
 
   return {
     auth: {
+      getSession: vi.fn(async () => ({ data: { session: { access_token: 'test-token' } }, error: null })),
       getUser: vi.fn(async () => ({ data: { user: { id: 'syncing-admin' } }, error: null })),
     },
     from: vi.fn((table: string) => builder(table)),

@@ -208,9 +208,11 @@ describe('get_stock_and_price', () => {
         price: 45000,
         stock_quotable: true,
         in_stock: true,
-        available_quantity: 6,
         enough_for_quantity: false,
       });
+      // The model never sees the count, but the team's record keeps it.
+      expect(JSON.stringify(r.ok && r.data)).not.toMatch(/quantity":6|left/);
+      expect(c.state.quotes[0].availableQuantity).toBe(6);
       const calls = (
         f as unknown as { mock: { calls: [string, RequestInit][] } }
       ).mock.calls;
@@ -243,8 +245,29 @@ describe('get_stock_and_price', () => {
       );
       expect(r.ok && r.data).toMatchObject({
         in_stock: false,
-        available_quantity: 0,
       });
+    });
+
+    it('gives the number only when few are left', async () => {
+      live();
+      const stock = async (n: number) => {
+        const r = await getStockAndPrice.execute(
+          input,
+          ctx(
+            fetchFrom(
+              skladStock({
+                product_id: PID,
+                available_quantity: n,
+                in_stock: true,
+              })
+            )
+          )
+        );
+        return r.ok ? r.data.only_left : 'error';
+      };
+      expect(await stock(3)).toBe(3);
+      expect(await stock(5)).toBe(5);
+      expect(await stock(342)).toBeUndefined();
     });
 
     it('still quotes the price, but not stock, when SharapatSKLAD fails', async () => {
@@ -312,6 +335,57 @@ describe('get_stock_and_price', () => {
     const r = await getStockAndPrice.execute(input, c);
     expect(!r.ok && r.error.code).toBe('live_data_unavailable');
     expect(c.state.quotes).toHaveLength(0);
+  });
+});
+
+describe('a product guessed from a picture', () => {
+  const input = { product_id: PID, variant_id: null, quantity: null };
+  /** `total`: how many store products share the name. */
+  const quote = async (text: string, pointsAtPicture = true, total = 19) => {
+    const c = {
+      ...ctx(
+        fetchFrom((url) =>
+          url.includes('/products?q=')
+            ? { status: 200, body: { items: [product()], total } }
+            : okRoutes(url)
+        )
+      ),
+      customerTurn: { text, pointsAtPicture },
+    };
+    const r = await getStockAndPrice.execute(input, c);
+    return { data: r.ok ? r.data : {}, quotes: c.state.quotes };
+  };
+
+  it('gives no price or stock until the customer confirms it', async () => {
+    for (const text of ['[Customer photo] бағасы қанша?', 'Қазан қанша?']) {
+      const { data, quotes } = await quote(text);
+      expect(data).toMatchObject({
+        sku: 'CL32F2LB',
+        price_quotable: false,
+        needs_customer_confirmation: true,
+      });
+      expect(data).not.toHaveProperty('price');
+      expect(data).not.toHaveProperty('in_stock');
+      expect(quotes).toHaveLength(0);
+    }
+  });
+
+  it('quotes when the customer gave the SKU, however they typed it', async () => {
+    for (const text of ['CL32F2LB қанша?', 'cl 32f2lb', 'CL-32F2LB']) {
+      expect((await quote(text)).data).toMatchObject({ price: 45000 });
+    }
+  });
+
+  it('quotes when the customer used a name only one product has', async () => {
+    expect((await quote('Қазан қанша?', true, 1)).data).toMatchObject({
+      price: 45000,
+    });
+  });
+
+  it('does not affect plain text questions', async () => {
+    expect((await quote('Қазан қанша?', false)).data).toMatchObject({
+      price: 45000,
+    });
   });
 });
 

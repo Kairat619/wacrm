@@ -13,14 +13,14 @@ describe('business name', () => {
     delete process.env.AI_AGENT_BUSINESS_NAME;
   });
 
-  it('defaults to the exact sales-v6 text', () => {
-    // SHA-256 of the sales-v6 base prompt as it was before the business
-    // name became configurable. A wording change must bump PROMPT_VERSION.
+  it('defaults to the exact sales-v7 text', () => {
+    // SHA-256 of the sales-v7 base prompt with the default business name.
+    // A wording change must bump PROMPT_VERSION.
     const sha = createHash('sha256')
       .update(buildAgentSystemPrompt(null))
       .digest('hex');
     expect(sha).toBe(
-      '8278fa741a36be5b56adc542f3162e8fd51065a0da43e6eb59af4386f6745b76'
+      'b66fa85401191d162255b643ba1260f636e4925c2350face01326b920cc691db'
     );
   });
 
@@ -37,8 +37,8 @@ describe('business name', () => {
 describe('sales prompt (v4)', () => {
   const prompt = buildAgentSystemPrompt(null);
 
-  it('is version sales-v6', () => {
-    expect(PROMPT_VERSION).toBe('sales-v6');
+  it('is version sales-v7', () => {
+    expect(PROMPT_VERSION).toBe('sales-v7');
   });
 
   it('tells the model unconfirmed stock is not a reason to hand off', () => {

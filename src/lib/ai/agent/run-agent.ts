@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { retrieveKnowledge } from '@/lib/ai/knowledge';
-import { buildAgentHistory } from './history';
+import { buildAgentHistory, currentCustomerTurn } from './history';
 import { createMediaLoader, type MediaLoader } from './media';
 import { historyText } from './provider';
 import {
@@ -317,6 +317,7 @@ export async function runAgent(
       handoffAgentId: input.aiConfig.handoffAgentId,
       aiSeatUserId: input.settings.aiSeatUserId,
       allowWrites: crmWritesAllowed(input),
+      customerTurn: currentCustomerTurn(history),
       now,
       fetchImpl: deps.fetchImpl ?? fetch,
       state,

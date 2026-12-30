@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fakeDb, type FakeQuery } from '@/lib/ai/tools/fake-db.test-helper';
-import { buildAgentHistory, MAX_IMAGES } from './history';
+import { buildAgentHistory, currentCustomerTurn, MAX_IMAGES } from './history';
 import type { MediaLoader } from './media';
 
 type Row = {
@@ -226,5 +226,51 @@ describe('buildAgentHistory', () => {
       '[Customer sent a document: invoice.pdf]',
       '[Customer sent a location]',
     ]);
+  });
+});
+
+describe('currentCustomerTurn', () => {
+  const photo = {
+    role: 'user' as const,
+    content: [
+      { type: 'image' as const, mediaType: 'image/jpeg', data: 'x' },
+      { type: 'text' as const, text: '[Customer photo]' },
+    ],
+  };
+  const says = (role: 'user' | 'assistant', content: string) => ({
+    role,
+    content,
+  });
+
+  it('covers every message since our last one', () => {
+    const turn = currentCustomerTurn([
+      says('assistant', 'Сәлем!'),
+      photo,
+      says('user', 'Бағасы қанша?'),
+    ]);
+    expect(turn.pointsAtPicture).toBe(true);
+    expect(turn.text).toContain('Бағасы қанша?');
+  });
+
+  it('is over once we asked and the customer answered', () => {
+    expect(
+      currentCustomerTurn([
+        photo,
+        says('assistant', 'Бұл S-0556 ма?'),
+        says('user', 'Иә'),
+      ])
+    ).toEqual({ text: 'Иә', pointsAtPicture: false });
+  });
+
+  it.each([
+    ['Стористегі алқа қанша?', true],
+    ['Кольцо из сторис есть?', true],
+    ['Эфирдегі сақина', true],
+    ['Сохранилась история заказа?', false],
+    ['Сақина бар ма?', false],
+  ])('%s → %s', (text, expected) => {
+    expect(currentCustomerTurn([says('user', text)]).pointsAtPicture).toBe(
+      expected
+    );
   });
 });

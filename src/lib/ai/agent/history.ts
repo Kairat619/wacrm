@@ -1,7 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { aiContextMessageLimit } from '@/lib/ai/defaults';
 import { baseMime, type MediaLoader } from './media';
-import type { AgentContentPart, AgentHistoryMessage } from './provider';
+import {
+  mentionsPicture,
+  type CustomerTurn,
+} from '@/lib/ai/tools/photo-confirm';
+import {
+  historyText,
+  type AgentContentPart,
+  type AgentHistoryMessage,
+} from './provider';
 import {
   cachedTranscript,
   saveTranscript,
@@ -115,6 +123,28 @@ async function imageParts(
       text: caption ? `[Customer photo] ${caption}` : '[Customer photo]',
     },
   ];
+}
+
+/** The customer's messages since our last one, for the photo check. */
+export function currentCustomerTurn(
+  history: AgentHistoryMessage[]
+): CustomerTurn {
+  const turn: AgentHistoryMessage[] = [];
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role !== 'user') break;
+    turn.unshift(history[i]);
+  }
+  const text = turn.map(historyText).join('\n');
+  return {
+    text,
+    pointsAtPicture:
+      turn.some(
+        (m) =>
+          Array.isArray(m.content) && m.content.some((p) => p.type === 'image')
+      ) ||
+      /\[Customer sent a (?:photo|video)\]/.test(text) ||
+      mentionsPicture(text),
+  };
 }
 
 export async function buildAgentHistory(

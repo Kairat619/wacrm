@@ -431,8 +431,39 @@ describe("Aigul's seat", () => {
     );
   });
 
-  it('hands the chat to a human when the reply is held back', async () => {
+  it('keeps the chat when the customer writes again: the next job answers', async () => {
+    let ran = false;
+    h.runAgent.mockImplementation(async () => {
+      ran = true;
+      return { ...replied };
+    });
+    const { db, queries } = seatWorld((q) =>
+      q.table === 'messages'
+        ? {
+            data: [
+              {
+                message_id: ran ? 'wamid.2' : 'wamid.1',
+                content_text: 'Қазан бар ма?',
+                created_at: '2026-12-02T10:00:00Z',
+              },
+            ],
+          }
+        : undefined
+    );
+    await processAgentJob(db, job, { now: () => NOW, sendText: h.sendText });
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(released(queries)).toBeUndefined();
+    // Stickers and videos never count as the newer message.
+    expect(
+      queries
+        .filter((q) => q.table === 'messages')
+        .every((q) => Array.isArray(q.filters.content_type))
+    ).toBe(true);
+  });
+
+  it('hands the chat to a human and tells the customer when the reply is held back', async () => {
     h.runAgent.mockResolvedValue({ ...replied });
+    h.sendText.mockResolvedValue({ whatsapp_message_id: 'w-notice' });
     const { db, queries } = seatWorld((q) =>
       q.table === 'messages'
         ? {
@@ -447,7 +478,10 @@ describe("Aigul's seat", () => {
         : undefined
     );
     await processAgentJob(db, job, { now: () => NOW, sendText: h.sendText });
-    expect(h.sendText).not.toHaveBeenCalled();
+    // Only the fixed notice goes out, never the held-back reply.
+    expect(h.sendText).toHaveBeenCalledTimes(1);
+    expect(h.sendText.mock.calls[0][0].text).toContain('Менеджер');
+    expect(h.sendText.mock.calls[0][0].text).not.toContain('Иә, бар!');
     expect(released(queries)).toBeDefined();
     expect(
       (
@@ -456,6 +490,15 @@ describe("Aigul's seat", () => {
         }
       ).note_text
     ).toContain('kept for a human: discount');
+  });
+
+  it('sends no notice when the send itself failed', async () => {
+    h.runAgent.mockResolvedValue({ ...replied });
+    h.sendText.mockRejectedValue(new Error('Meta 131047'));
+    const { db, queries } = seatWorld();
+    await processAgentJob(db, job, { now: () => NOW, sendText: h.sendText });
+    expect(h.sendText).toHaveBeenCalledTimes(1);
+    expect(released(queries)).toBeDefined();
   });
 
   it('reports live for its own chats only while the seat is open', async () => {

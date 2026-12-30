@@ -60,7 +60,22 @@ export function toCatalogProduct(raw: unknown): CatalogProduct | null {
   };
 }
 
-const cache = new Map<string, { at: number; items: CatalogProduct[] }>();
+export interface CatalogFilter {
+  /** Matched by the store as one piece of text; null lists a category. */
+  q: string | null;
+  categorySlug?: string;
+  minPrice?: number | null;
+  maxPrice?: number | null;
+  pageSize?: number;
+}
+
+export interface CatalogPage {
+  items: CatalogProduct[];
+  /** All matches in the store, not just this page. */
+  total: number;
+}
+
+const cache = new Map<string, { at: number; page: CatalogPage }>();
 
 export function __resetCatalogCacheForTests(): void {
   cache.clear();
@@ -71,28 +86,47 @@ export async function searchCatalog(
   fetchImpl: typeof fetch = fetch,
   now: number = Date.now()
 ): Promise<CatalogProduct[]> {
+  return (await searchCatalogPage({ q: query }, fetchImpl, now)).items;
+}
+
+export async function searchCatalogPage(
+  filter: CatalogFilter,
+  fetchImpl: typeof fetch = fetch,
+  now: number = Date.now()
+): Promise<CatalogPage> {
   const base = catalogBaseUrl();
-  const q = query.trim().slice(0, 80);
-  if (!base || q.length < 2) return [];
+  const q = filter.q?.trim().slice(0, 80) ?? '';
+  if (!base || (q.length < 2 && !filter.categorySlug)) {
+    return { items: [], total: 0 };
+  }
 
-  const key = q.toLowerCase();
+  const params: string[] = [];
+  if (q) params.push(`q=${encodeURIComponent(q)}`);
+  if (filter.categorySlug)
+    params.push(`category_slug=${encodeURIComponent(filter.categorySlug)}`);
+  if (filter.minPrice != null) params.push(`min_price=${filter.minPrice}`);
+  if (filter.maxPrice != null) params.push(`max_price=${filter.maxPrice}`);
+  params.push(`page_size=${filter.pageSize ?? 8}`);
+  const url = `${base}/products?${params.join('&')}`;
+
+  const key = `${q.toLowerCase()}|${params.slice(q ? 1 : 0).join('&')}`;
   const hit = cache.get(key);
-  if (hit && now - hit.at < CACHE_MS) return hit.items;
+  if (hit && now - hit.at < CACHE_MS) return hit.page;
 
-  const url = `${base}/products?q=${encodeURIComponent(q)}&page_size=8`;
   const res = await fetchImpl(url, {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`catalog responded ${res.status}`);
-  const body = (await res.json()) as { items?: unknown[] };
+  const body = (await res.json()) as { items?: unknown[]; total?: unknown };
   const items = (body.items ?? [])
     .map(toCatalogProduct)
     .filter((p): p is CatalogProduct => p !== null);
 
   if (cache.size >= CACHE_MAX) cache.clear();
-  cache.set(key, { at: now, items });
-  return items;
+  const page = { items, total: num(body.total) ?? items.length };
+  cache.set(key, { at: now, page });
+  return page;
 }
 
 /**

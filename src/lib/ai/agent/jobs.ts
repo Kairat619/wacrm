@@ -5,7 +5,13 @@ import { aiAgentSendEnabled } from '@/lib/reliability/flags';
 import { cancelPendingFollowups } from '@/lib/ai/tools/crm-tools';
 import { AGENT_TOOLS } from '@/lib/ai/tools/registry';
 import { runAgent, type RunAgentDeps, type RunAgentResult } from './run-agent';
-import { goesLive, sendDecision } from './rollout';
+import {
+  goesLive,
+  NEWER_MESSAGE,
+  REPLY_WINDOW_MS,
+  sendDecision,
+  waitForRepNotice,
+} from './rollout';
 import { releaseSeatChat, seatFromSettings, seatOpen } from './seat';
 import { loadAgentSettings, type AgentSettings } from './settings';
 
@@ -30,6 +36,19 @@ export interface AgentJobRow {
 /** Covers the longest run (AI_AGENT_RUN_TIMEOUT_MS default 120 s) twice. */
 export const AGENT_JOB_LEASE_SECONDS = 300;
 
+/**
+ * Customers often send one thought as several quick messages. Waiting a few
+ * seconds lets the last one's job answer them all.
+ */
+export function agentDebounceMs(): number {
+  const raw = process.env.AI_AGENT_DEBOUNCE_MS;
+  const n = Number(raw);
+  return raw && Number.isFinite(n) && n >= 0 ? Math.min(n, 30_000) : 4_000;
+}
+
+/** Message types that queue an agent job (see webhook-processor). */
+const ANSWERABLE_TYPES = ['text', 'image', 'audio'];
+
 const JOB_COLUMNS =
   'id, account_id, conversation_id, contact_id, inbound_message_id, config_owner_user_id, status, attempts, max_attempts';
 
@@ -44,7 +63,8 @@ export interface EnqueueArgs {
 /** Idempotent: a redelivered webhook for the same wamid adds nothing. */
 export async function enqueueAgentJob(
   db: SupabaseClient,
-  job: EnqueueArgs
+  job: EnqueueArgs,
+  now: Date = new Date()
 ): Promise<void> {
   const { error } = await db.from('ai_agent_jobs').upsert(
     {
@@ -53,6 +73,9 @@ export async function enqueueAgentJob(
       contact_id: job.contactId,
       config_owner_user_id: job.configOwnerUserId,
       inbound_message_id: job.inboundMessageId,
+      next_attempt_at: new Date(
+        now.getTime() + agentDebounceMs()
+      ).toISOString(),
     },
     { onConflict: 'account_id,inbound_message_id', ignoreDuplicates: true }
   );
@@ -97,10 +120,11 @@ export async function enqueueAgentDraftIfEnabled(
       ai_autoreply_disabled: boolean | null;
     } | null;
     if (!c) return 'none';
-    await enqueueAgentJob(db, {
-      ...args,
-      inboundMessageId: args.inboundMessageId,
-    });
+    await enqueueAgentJob(
+      db,
+      { ...args, inboundMessageId: args.inboundMessageId },
+      now
+    );
     // A chat a rep owns (or where the AI is paused) still gets a draft, as
     // a suggestion for that rep, but never a live reply. A chat assigned to
     // the AI's own seat (Aigul) is the AI's: live while the seat is open.
@@ -264,6 +288,11 @@ interface LatestCustomer {
   created_at: string;
 }
 
+/**
+ * The customer's newest message the agent can answer. Stickers, videos and
+ * other types never get a job of their own, so one arriving after a question
+ * must not make that question look stale.
+ */
 async function latestCustomerMessage(
   db: SupabaseClient,
   conversationId: string
@@ -273,6 +302,7 @@ async function latestCustomerMessage(
     .select('message_id, content_text, created_at')
     .eq('conversation_id', conversationId)
     .eq('sender_type', 'customer')
+    .in('content_type', ANSWERABLE_TYPES)
     .order('created_at', { ascending: false })
     .limit(1);
   return ((data ?? []) as LatestCustomer[])[0] ?? null;
@@ -498,6 +528,52 @@ async function deliverLiveReply(
 }
 
 /**
+ * Tell the customer a rep will reply, after the AI released its chat without
+ * answering. Without this, someone who writes "I'll take it" at night hears
+ * nothing until morning. Never throws and never retries.
+ */
+async function sendWaitForRepNotice(
+  db: SupabaseClient,
+  job: AgentJobRow,
+  runId: string | null,
+  ctx: {
+    customer: LatestCustomer;
+    settings: AgentSettings;
+    seatUserId: string;
+    now: Date;
+    sendText: SendText;
+  }
+): Promise<boolean> {
+  try {
+    const age = ctx.now.getTime() - new Date(ctx.customer.created_at).getTime();
+    if (age > REPLY_WINDOW_MS) return false;
+    // Something already reached the customer for this message, or an
+    // automation replies on this account.
+    if (await jobAlreadySent(db, job.id)) return false;
+    if (await automationsActive(db, job.account_id)) return false;
+    const sent = await ctx.sendText({
+      accountId: job.account_id,
+      userId: ctx.seatUserId,
+      conversationId: job.conversation_id,
+      contactId: job.contact_id,
+      text: waitForRepNotice(
+        ctx.customer.content_text ?? '',
+        ctx.settings.live,
+        ctx.now
+      ),
+      aiGenerated: true,
+    });
+    // sent_at stays empty: it means the AI's own reply went out. The message
+    // id alone shows a notice was sent, next to the reason it was held back.
+    await recordSend(db, runId, { sent_message_id: sent.whatsapp_message_id });
+    return true;
+  } catch (err) {
+    console.error('[ai seat] rep notice failed:', err);
+    return false;
+  }
+}
+
+/**
  * Run one claimed job. Re-checks ownership right before running (a rep may
  * have taken over while it was queued): a rep-owned or paused chat gets a
  * draft for the rep with CRM writes blocked, never a live reply. A conversation inside the live
@@ -592,15 +668,16 @@ export async function processAgentJob(
 
   // Aigul's chats must never wait on a reply that isn't coming: unless the
   // AI just answered, hand the chat to a human now (no-op if a handoff or
-  // a rep already moved it).
-  if (seat && !delivery?.sent) {
+  // a rep already moved it). A newer customer message is the exception: the
+  // chat stays, and that message's own job answers.
+  if (seat && !delivery?.sent && delivery?.reason !== NEWER_MESSAGE) {
     const reason = !live
       ? 'live replies are off right now'
       : delivery
         ? (delivery.reason ?? 'not sent')
         : `AI run ended: ${result.outcome}`;
     try {
-      await releaseSeatChat(db, {
+      const released = await releaseSeatChat(db, {
         accountId: job.account_id,
         conversationId: job.conversation_id,
         contactId: job.contact_id,
@@ -611,7 +688,30 @@ export async function processAgentJob(
         reason,
         draftText: result.draftText,
       });
-      result.detail = [result.detail, `released to a human: ${reason}`]
+      // Skipped when the send itself failed: a second try could double up.
+      // `released` is undefined when the chat had already moved: by a rep
+      // (they answer), or by the AI's own handoff that came without a usable
+      // message, where the customer still needs one.
+      const silentHandoff =
+        result.outcome === 'handoff' &&
+        (reason === 'no reply text' || reason === 'unverified price in reply');
+      const noticed =
+        (released !== undefined || silentHandoff) &&
+        live &&
+        inspected.latest !== null &&
+        !reason.startsWith('send failed') &&
+        (await sendWaitForRepNotice(db, job, result.runId, {
+          customer: inspected.latest,
+          settings,
+          seatUserId: seat.userId,
+          now: now(),
+          sendText: deps.sendText ?? engineSendText,
+        }));
+      result.detail = [
+        result.detail,
+        `released to a human: ${reason}`,
+        noticed ? 'customer told a rep will reply' : null,
+      ]
         .filter(Boolean)
         .join('; ');
     } catch (err) {

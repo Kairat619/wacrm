@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AgentSettings } from '@/lib/ai/agent/settings';
+import type { CustomerTurn } from './photo-confirm';
 import type { ObjectSchema } from './schema';
 
 /** A price/stock result the agent is allowed to quote, recorded for audit. */
@@ -61,6 +62,8 @@ export interface ToolContext {
    * then report what they would have done without changing anything.
    */
   allowWrites: boolean;
+  /** What the customer sent since our last message. */
+  customerTurn?: CustomerTurn;
   now: () => Date;
   fetchImpl: typeof fetch;
   state: RunState;

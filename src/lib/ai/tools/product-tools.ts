@@ -9,6 +9,7 @@ import {
   storeProductUrl,
   type SalesStock,
 } from '@/lib/sharapat/store-live';
+import { needsConfirmation } from './photo-confirm';
 import {
   toolError,
   toolOk,
@@ -26,6 +27,12 @@ const PRODUCT_ID = {
 
 const STORE_DOWN =
   'The product system is not reachable right now. Do not state a price or availability; tell the customer a sales rep will confirm.';
+
+/**
+ * Customers are told how many are left only from this number down; above it
+ * the model gets just "in stock", so it can't pass the count on.
+ */
+export const LOW_STOCK_MAX = 5;
 
 function badProductId(): ToolResult {
   return toolError(
@@ -200,6 +207,20 @@ export const getStockAndPrice: AgentTool = {
       return toolError('live_data_unavailable', STORE_DOWN);
     }
 
+    if (await needsConfirmation(ctx.customerTurn, product, ctx.fetchImpl)) {
+      // No quote is recorded, so a price in the reply would also fail the
+      // price check.
+      return toolOk({
+        product_id: id,
+        sku: product.sku,
+        name: product.name,
+        price_quotable: false,
+        stock_quotable: false,
+        needs_customer_confirmation: true,
+        note: 'The customer pointed at a picture, so this match is a guess. Do not state a price or availability yet. Ask them to confirm, giving the name and SKU (up to three options if several fit). This is not a reason to hand off.',
+      });
+    }
+
     let price = product.price;
     let sku = product.sku;
     let inStock = stock?.inStock ?? null;
@@ -253,12 +274,17 @@ export const getStockAndPrice: AgentTool = {
     }
     if (quote.stockQuotable) {
       data.in_stock = inStock;
-      data.available_quantity = available;
       if (quantity !== null && available !== null) {
         data.enough_for_quantity = available >= quantity;
       }
+      const few =
+        available !== null && available > 0 && available <= LOW_STOCK_MAX;
+      if (few) data.only_left = available;
       data.stock_note =
-        'Live warehouse stock: state it plainly. No need to say a rep will confirm availability.';
+        'Live warehouse stock: state it plainly. No need to say a rep will confirm availability. ' +
+        (few
+          ? 'Few are left: you may say how many.'
+          : 'Say only whether it is in stock, never a number. If enough_for_quantity is false, say a rep will confirm that quantity.');
     } else {
       data.stock_note =
         'Availability is not confirmed live. Do not say whether it is in stock or how many are left; mention that a sales rep will confirm availability and keep helping. This alone is not a reason to hand off.';

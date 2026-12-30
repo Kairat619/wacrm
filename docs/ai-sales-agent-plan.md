@@ -433,6 +433,14 @@ Found while checking the first draft runs; all would have hurt the first live ni
 - **A missing `SHARAPAT_CATALOG_URL` is now an error**, logged on the worker, instead of looking like "no such product". Since 22 Dec it has no default: set it on web **and** worker.
 - **Small knowledge bases** (up to 5 chunks) are given to the AI whole, because word search misses Kazakh endings.
 
+## 12j. Photo guesses and stock counts (30 Dec 2026)
+
+From reading the first drafts with product search working:
+
+- **No price or stock for a product guessed from a picture.** When the customer's unanswered messages contain a photo or video, or mention a story or live stream, `get_stock_and_price` returns only the name and SKU with `needs_customer_confirmation`, and records no quote. Exceptions: the customer gave the SKU, or a name only one store product has (`tools/photo-confirm.ts`). The check covers the current turn only; once we have replied, the prompt rule applies.
+- **No stock counts.** The model gets "in stock" and, from 5 down, `only_left`. The full count stays in the run's quotes and the reps' handoff note.
+- Prompt `sales-v7`.
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

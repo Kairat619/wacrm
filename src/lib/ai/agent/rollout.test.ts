@@ -6,6 +6,7 @@ import {
   riskyTopic,
   rolloutBucket,
   sendDecision,
+  waitForRepNotice,
   type SendFacts,
 } from './rollout';
 import type { AgentSettings } from './settings';
@@ -89,6 +90,31 @@ describe('riskyTopic', () => {
     expect(riskyTopic(text)).toBe(topic);
   });
 
+  it.each([
+    ['Осыны аламын', 'order'],
+    ['Алайын', 'order'],
+    ['Беру', 'order'],
+    ['Беру!', 'order'],
+    ['Калай толеймин?', 'payment'],
+    ['Женилдик барма', 'discount'],
+    ['Конырау шалыныз', 'human'],
+  ])('real spellings: %s → %s', (text, topic) => {
+    expect(riskyTopic(text)).toBe(topic);
+  });
+
+  it.each([
+    '5 адамға қазан бар ма?',
+    'Казан на 5 человек есть?',
+    'Оптимальный размер какой?',
+    'Сколько стоит карта памяти?',
+    'Плохо видно, пришлите фото',
+    'Тапсырыс беру үшін толық ақпарат алғым келеді',
+    'Бұлар таза күміс пе?',
+    'Сакиналар барма 10мын га дейын?',
+  ])('is a question she can answer: %s', (text) => {
+    expect(riskyTopic(text)).toBeNull();
+  });
+
   it('lets plain product questions through', () => {
     expect(riskyTopic('Қазан 32 литр бар ма?')).toBeNull();
     expect(riskyTopic('Какие размеры есть?')).toBeNull();
@@ -148,6 +174,12 @@ describe('sendDecision', () => {
     ).toMatchObject({ reason: 'reply too long' });
   });
 
+  it('still sends the handoff notice when a newer message arrived', () => {
+    expect(
+      sendDecision(facts({ newerInbound: true }, { outcome: 'handoff' }))
+    ).toEqual({ send: true, kind: 'handoff_notice' });
+  });
+
   it('allows the one handoff notice even on a risky topic, but still checks prices', () => {
     expect(
       sendDecision(
@@ -163,5 +195,24 @@ describe('sendDecision', () => {
     expect(
       sendDecision(facts({}, { outcome: 'handoff', unverifiedPrices: [1] }))
     ).toMatchObject({ send: false });
+  });
+});
+
+describe('waitForRepNotice', () => {
+  const hours = { businessHoursStart: 10, businessHoursEnd: 22 };
+  const NIGHT = new Date('2026-12-02T20:00:00Z'); // 01:00 in Almaty
+
+  it('answers in the customer’s language and says when reps are back', () => {
+    expect(waitForRepNotice('Осыны аламын', hours, NIGHT)).toMatch(
+      /Менеджеріміз.*10:00/
+    );
+    expect(waitForRepNotice('Беру это кольцо', hours, NIGHT)).toMatch(
+      /Менеджер ответит.*10:00/
+    );
+    expect(waitForRepNotice('I will take it', hours, NIGHT)).toMatch(/10:00/);
+  });
+
+  it('says "soon" in working hours, and defaults to Kazakh', () => {
+    expect(waitForRepNotice('', hours, MORNING)).toContain('жақында');
   });
 });

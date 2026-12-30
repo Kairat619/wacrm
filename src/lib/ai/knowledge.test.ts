@@ -25,7 +25,7 @@ function makeDb() {
   const state: FakeState = {
     semantic: [],
     fts: [],
-    chunkCount: 5, // account has a non-empty KB by default
+    chunkCount: 50, // more than fits whole, so it is searched
     rpcCalls: [],
     inserted: null,
     deletedIds: null,
@@ -93,6 +93,26 @@ describe('retrieveKnowledge', () => {
     expect(out).toEqual([])
     expect(h.embedTexts).not.toHaveBeenCalled()
     expect(state.rpcCalls).toEqual([])
+  })
+
+  it('gives a small KB whole, without searching or embedding', async () => {
+    const rows = [{ id: 'a', content: 'Delivery' }, { id: 'b', content: 'Payment' }]
+    const chain = {
+      eq: () => chain,
+      order: () => chain,
+      limit: () => Promise.resolve({ data: rows, error: null }),
+    }
+    const db = {
+      from: () => ({
+        select: (cols: string) =>
+          cols === 'id'
+            ? { eq: () => Promise.resolve({ count: 2, error: null }) }
+            : chain,
+      }),
+    } as unknown as SupabaseClient
+    const out = await retrieveKnowledge(db, 'acct', { embeddingsApiKey: 'sk-x' }, 'q')
+    expect(out).toEqual(['Delivery', 'Payment'])
+    expect(h.embedTexts).not.toHaveBeenCalled()
   })
 
   it('uses lexical FTS only when there is no embeddings key', async () => {

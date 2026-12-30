@@ -101,17 +101,38 @@ export async function retrieveKnowledge(
   // every draft / auto-reply would pay for a query embedding + two RPCs
   // just to get []. One cheap indexed COUNT (head, no rows) instead of a
   // paid embeddings call on the hot path.
+  let total = 0
   try {
     const { count, error } = await db
       .from('ai_knowledge_chunks')
       .select('id', { count: 'exact', head: true })
       .eq('account_id', accountId)
     if (error || !count) return []
+    total = count
   } catch {
     return []
   }
 
   const picked = new Map<string, string>() // id → content, preserves order
+
+  // A small knowledge base fits whole. Word search alone would miss most
+  // questions in Kazakh, where endings change the word ("жеткізу" in the
+  // article, "жеткізесіздер ме" from the customer).
+  if (total <= k) {
+    try {
+      const { data, error } = await db
+        .from('ai_knowledge_chunks')
+        .select('id, content')
+        .eq('account_id', accountId)
+        .order('chunk_index', { ascending: true })
+        .limit(k)
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return (data as MatchRow[]).map((row) => row.content)
+      }
+    } catch (err) {
+      console.error('[ai knowledge] loading the whole base failed, searching instead:', err)
+    }
+  }
 
   // Semantic path.
   if (config.embeddingsApiKey) {

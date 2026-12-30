@@ -95,9 +95,29 @@ describe('search_products', () => {
       ok: true,
       data: {
         count: 1,
+        total_matches: 1,
         products: [{ product_id: PID, sku: 'CL32F2LB', name: 'Қазан' }],
       },
     });
+  });
+
+  it('passes the budget to the store', async () => {
+    const f = fetchFrom(okRoutes);
+    await searchProducts.execute(
+      { query: 'қазан', min_price: null, max_price: 50000 },
+      ctx(f)
+    );
+    expect(String(vi.mocked(f).mock.calls[0][0])).toContain('max_price=50000');
+  });
+
+  it('is an error, not "nothing found", when the catalog is not configured', async () => {
+    delete process.env.SHARAPAT_CATALOG_URL;
+    const r = await searchProducts.execute(
+      { query: 'қазан' },
+      ctx(fetchFrom(okRoutes))
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.code).toBe('live_data_unavailable');
   });
 
   it('reports the store as unavailable when it is down', async () => {

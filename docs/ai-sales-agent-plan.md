@@ -422,6 +422,17 @@ Known gaps: Sunday isn't treated as a day off by the schedule; a chat assigned t
 
 **Going live for the night shift** (after the pilot gates pass): apply 077 → `agent_mode = 'live'` → `AI_AGENT_SEND_ENABLED=true` on web and worker. From the next 22:00, new chats go to Aigul; at 10:00 her chats go to the team.
 
+## 12i. Night-shift fixes (30 Dec 2026)
+
+Found while checking the first draft runs; all would have hurt the first live night.
+
+- **A second message no longer drops the chat.** A customer writing again while the agent was thinking moved the chat to a sleeping rep with no reply. The chat now stays with Aigul and the newer message's job answers. Runs also wait 4 s (`AI_AGENT_DEBOUNCE_MS`) so a burst gets one reply. Stickers and videos don't count as a newer message (they never get a job).
+- **No silent release.** When Aigul passes on a chat without replying (a topic kept for humans, unverified price, reply cap, budget, error), the customer gets one fixed notice, in Kazakh, Russian or English, that a rep will reply, with the opening hour at night (`waitForRepNotice`). Not sent if the send itself failed or her seat is closed. The 2-minute safety sweep still releases silently.
+- **`riskyTopic` matches words, not letter sequences.** "5 адамға" (for 5 people), "оптимальный" and "тапсырыс беру үшін ақпарат" are questions again; "аламын", "алайын" and Kazakh typed on a Russian keyboard ("толем", "женилдик") are recognised.
+- **Product search** (`src/lib/sharapat/product-search.ts`) handles Russian-keyboard Kazakh, endings, Russian words (кольцо → сақина), sizes ("қазан 32", "кольцо 18") and a budget, with a category fallback. Up to 12 results plus the store's total.
+- **A missing `SHARAPAT_CATALOG_URL` is now an error**, logged on the worker, instead of looking like "no such product". Since 22 Dec it has no default: set it on web **and** worker.
+- **Small knowledge bases** (up to 5 chunks) are given to the AI whole, because word search misses Kazakh endings.
+
 ## 13. Roadmap
 
 ### Phase 0: Access and contracts (week 1)

@@ -1,4 +1,5 @@
-import { searchCatalog } from '@/lib/sharapat/catalog';
+import { catalogBaseUrl } from '@/lib/sharapat/catalog';
+import { searchProductsForAgent } from '@/lib/sharapat/product-search';
 import {
   StoreNotFoundError,
   fetchSalesStock,
@@ -44,7 +45,7 @@ export const searchProducts: AgentTool = {
   name: 'search_products',
   kind: 'read',
   description:
-    'Search the store catalog by product name, SKU or keywords (Kazakh, Russian or English). Returns up to 8 candidates with their ids. Does not return prices or stock: call get_stock_and_price before quoting.',
+    'Search the store catalog by product name, SKU or keywords (Kazakh or Russian). Search for the product word plus size if known, e.g. "сақина 18". When the customer gives a budget, set max_price ("10 мыңға дейін" = 10000). Returns up to 12 candidates with their ids, and total_matches in the store: when that is large, ask one question to narrow it down (size, budget, style). Does not return prices or stock: call get_stock_and_price before quoting.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -54,16 +55,44 @@ export const searchProducts: AgentTool = {
         minLength: 2,
         maxLength: 80,
       },
+      min_price: {
+        type: ['integer', 'null'],
+        description: 'Lowest price in KZT the customer asked for, or null.',
+        minimum: 0,
+        maximum: 100000000,
+      },
+      max_price: {
+        type: ['integer', 'null'],
+        description: "The customer's budget in KZT, or null.",
+        minimum: 1,
+        maximum: 100000000,
+      },
     },
-    required: ['query'],
+    required: ['query', 'min_price', 'max_price'],
     additionalProperties: false,
   },
   async execute(input, ctx) {
+    // Without this, a missing setting looks to the model like "we don't sell
+    // that", which is what it would then tell the customer.
+    if (!catalogBaseUrl()) {
+      console.error(
+        '[ai agent] SHARAPAT_CATALOG_URL is not set on this service — product search is off.'
+      );
+      return toolError('live_data_unavailable', STORE_DOWN);
+    }
     try {
-      const items = await searchCatalog(String(input.query), ctx.fetchImpl);
+      const { products, total } = await searchProductsForAgent(
+        String(input.query),
+        {
+          minPrice: (input.min_price as number | null | undefined) ?? null,
+          maxPrice: (input.max_price as number | null | undefined) ?? null,
+        },
+        ctx.fetchImpl
+      );
       return toolOk({
-        count: items.length,
-        products: items.map((p) => ({
+        count: products.length,
+        total_matches: total,
+        products: products.map((p) => ({
           product_id: p.id,
           sku: p.sku,
           name: p.name,
